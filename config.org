@@ -4051,11 +4051,98 @@ keep this before-save-hook guard even with the init.el fix."
       (my/agent-shell-in-directory
        dir #'agent-shell-anthropic-start-claude-code))
 
-    (defun my/agent-shell-codex-in-directory (dir)
-      "prompt for a directory and start a new codex shell."
-      (interactive "DCodex in directory: ")
+    ;; A Codex profile is a file ~/.codex/NAME.config.toml, the same one `codex
+    ;; -p NAME' layers over config.toml. A provider other than OpenAI is such a
+    ;; profile, and adding a file adds a choice here. `codex app-server', which
+    ;; codex-acp runs, takes no profile option, so the file is read here and
+    ;; handed over in CODEX_CONFIG.
+    (defun my/agent-shell--codex-home ()
+      "Return the directory Codex keeps its configuration in."
+      (or (getenv "CODEX_HOME") (expand-file-name "~/.codex")))
+
+    (defun my/agent-shell--codex-profiles ()
+      "Return the names of the Codex profiles in the configuration directory."
+      (mapcar (lambda (file) (string-remove-suffix ".config.toml" file))
+              (directory-files (my/agent-shell--codex-home) nil
+                               "\\.config\\.toml\\'")))
+
+    (defun my/agent-shell--codex-profile-json (profile)
+      "Return the settings of Codex PROFILE as the text of a JSON object.
+    Emacs reads no TOML, so python3 does the conversion."
+      (let ((file (expand-file-name (concat profile ".config.toml")
+                                    (my/agent-shell--codex-home))))
+        (with-temp-buffer
+          (unless (eq 0 (call-process
+                         "python3" nil t nil "-c"
+                         (concat "import json, sys, tomllib\n"
+                                 "json.dump(tomllib.load(open(sys.argv[1], 'rb')),"
+                                 " sys.stdout, default=str)")
+                         file))
+            (error "Cannot read Codex profile %s: %s"
+                   file (string-trim (buffer-string))))
+          (buffer-string))))
+
+    (defvar my/agent-shell-codex-modes
+      '(("auto review: sandboxed, asks about unsafe actions" . "agent")
+        ("workspace: sandboxed, asks to leave the directory" . "workspace-write")
+        ("read-only: sandboxed, asks before any edit" . "read-only")
+        ("full access: no sandbox, never asks" . "agent-full-access"))
+      "Alist of (LABEL . MODE-ID) for the modes a codex-acp session starts in.
+    The first is the mode codex-acp picks when it is told nothing.")
+
+    (defun my/agent-shell--choose (prompt choices)
+      "Read one of the strings CHOICES with PROMPT.
+    The choices keep their order, and the first is the default."
+      (completing-read
+       prompt
+       (lambda (string predicate action)
+         (if (eq action 'metadata)
+             '(metadata (display-sort-function . identity)
+                        (cycle-sort-function . identity))
+           (complete-with-action action choices string predicate)))
+       nil t nil nil (car choices)))
+
+    (defun my/agent-shell-codex-in-directory (dir &optional profile mode)
+      "prompt for a directory, a profile and a sandbox mode; start a codex shell.
+    PROFILE names a file of `my/agent-shell--codex-profiles'; nil or
+    \"default\" uses config.toml alone. MODE is a mode ID of
+    `my/agent-shell-codex-modes', nil for the first."
+      (interactive
+       (list (read-directory-name "Codex in directory: ")
+             (my/agent-shell--choose
+              "Codex profile: " (cons "default" (my/agent-shell--codex-profiles)))
+             (cdr (assoc (my/agent-shell--choose
+                          "Codex sandbox: "
+                          (mapcar #'car my/agent-shell-codex-modes))
+                         my/agent-shell-codex-modes))))
       (require 'agent-shell-openai)
-      (my/agent-shell-in-directory dir #'agent-shell-openai-start-codex))
+      (let* ((profile (and (not (equal profile "default")) profile))
+             (json (and profile (my/agent-shell--codex-profile-json profile)))
+             (settings (and json (json-parse-string json)))
+             (environment
+              (append (list (concat "INITIAL_AGENT_MODE="
+                                    (or mode (cdar my/agent-shell-codex-modes))))
+                      (and json (list (concat "CODEX_CONFIG=" json)))))
+             (config (agent-shell-openai-make-codex-config))
+             (make-client (alist-get :client-maker config)))
+        (setf (alist-get :client-maker config)
+              (lambda (buffer)
+                (let ((agent-shell-openai-codex-environment
+                       (append environment agent-shell-openai-codex-environment)))
+                  (funcall make-client buffer))))
+        (when profile
+          (setf (alist-get :buffer-name config) (concat "Codex " profile)
+                (alist-get :mode-line-name config) (concat "Codex " profile))
+          ;; `my/codex-usage--available-p' reads this: the limits of my
+          ;; OpenAI account say nothing about another provider.
+          (push (cons :my/model-provider (gethash "model_provider" settings))
+                config)
+          ;; The profile's model stands. Asking for my usual default would
+          ;; switch the shell to an OpenAI model on the profile's endpoint.
+          (when (gethash "model" settings)
+            (setf (alist-get :default-model-id config) #'ignore)))
+        (my/agent-shell-in-directory
+         dir (lambda () (agent-shell--dwim :config config :new-shell t)))))
 
     (defun my/agent-shell-antigravity-in-directory (dir)
       "prompt for a directory and start a new antigravity shell."
@@ -4403,8 +4490,11 @@ keep this before-save-hook guard even with the init.el fix."
       "Time of the last Codex account usage request.")
 
     (defun my/codex-usage--available-p ()
-      "Return non-nil in a local Codex shell configured for account login."
+      "Return non-nil in a local Codex shell configured for account login.
+    A shell whose profile names another model provider does not count."
       (and (eq (my/agent-shell--agent-id) 'codex)
+           (not (map-nested-elt (agent-shell--state)
+                                '(:agent-config :my/model-provider)))
            (alist-get :login agent-shell-openai-authentication)
            (not agent-shell-command-prefix)
            (not (file-remote-p default-directory))))
