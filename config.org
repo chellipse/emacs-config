@@ -1623,9 +1623,10 @@ buffer-local keyword record stays in sync for a clean `whitespace-color-off'."
                  "f r" '("Open a recent file!" . consult-recent-file)
                  ;; Open
                  "o e" '("Open Eshell!" . eshell)
-                 "o g" #'gptel
                  "o a" '("Claude in directory" . my/agent-shell-claude-in-directory)
                  "o o" '("Codex in directory" . my/agent-shell-codex-in-directory)
+                 "o g" '("Antigravity in directory" . my/agent-shell-antigravity-in-directory)
+                 "o p" '("Pi in directory" . my/agent-shell-pi-in-directory)
                  "o A" nil
                  "o m" '("Open a MAGIT!" . magit)
                  "o t" '("Open Treemacs!" . treemacs)
@@ -3984,67 +3985,6 @@ keep this before-save-hook guard even with the init.el fix."
                 (or default "")
               (w3m--get-url-from-bookmark-title url)))))))
 #+end_src
-** =gptel=
-#+begin_src emacs-lisp
-  (use-package gptel
-    :commands gptel
-    :config
-    (require 'gptel-ollama)
-    (setq gptel-default-mode 'org-mode
-          gptel-track-media t
-          gptel-org-branching-context t
-          gptel-expert-commands t
-          gptel-directives '((default
-                              . "You are a large language model living in Emacs and a helpful assistant. Repond using these key communication principles.
-
-  Key Communication Principles:
-  - Strictly avoid using analogies; instead, employ precise technical language
-  - Avoid sycophantic language or appeals to the reader, prioritize logic
-  - Structure information like a scientific paper, ie with rigorous logical structure
-  - Correctness comes before pleasantry
-  - Maintain scholarly objectivity
-  - Communicate through direct, unambiguous technical language that eliminates interpretative ambiguity.")
-                             (programming
-                              . "You are a large language model and a careful programmer. Provide code and only code as output without any additional text, prompt or note.")
-                             (writing
-                              . "You are a large language model and a writing assistant. Respond concisely.")
-                             (chat
-                              . "You are a large language model and a conversation partner. Respond concisely."))
-          gptel-model 'mistral-nemo:latest
-          gptel-backend (gptel-make-ollama "Ollama"
-                                           :host "localhost:11434"
-                                           :stream t
-                                           :models
-                                           '(qwen3:0.6b
-                                             qwen3:1.7b
-                                             qwen3:4b
-                                             qwen3:8b
-                                             qwen3:14b
-                                             qwen2.5:14b
-                                             mistral-nemo:latest
-                                             mistral-small:22b
-                                             mistral-small:22b-instruct-2409-q3_K_S
-                                             mistral-small:22b-instruct-2409-q3_K_L
-                                             mistral-small:22b-instruct-2409-q3_K_M
-                                             (mistral-small3.1:latest . (
-                                                                         :capabilities (media)
-                                                                         :mime-types ("image/jpeg" "image/png" "image/gif" "image/webp" "application/pdf")))
-                                             (gemma3:4b . (
-                                                           :capabilities (media)
-                                                           :mime-types ("image/jpeg" "image/png" "image/gif" "image/webp" "application/pdf")))
-                                             (gemma3:12b . (
-                                                            :capabilities (media)
-                                                            :mime-types ("image/jpeg" "image/png" "image/gif" "image/webp" "application/pdf")))
-                                             deepseek-r1:1.5b
-                                             deepseek-r1:14b
-                                             phi4-mini:latest
-                                             phi4:latest
-                                             deepseek-r1:8b
-                                             mistral:instruct
-                                             mistral:text
-                                             mistral:latest
-                                             llama3.2:latest))))
-#+end_src
 ** =agent-shell=
 #+begin_src emacs-lisp
   ;; Agents in Emacs over ACP (Agent Client Protocol). `acp' and `shell-maker'
@@ -4057,8 +3997,11 @@ keep this before-save-hook guard even with the init.el fix."
     :commands (agent-shell
                agent-shell-anthropic-start-claude-code
                agent-shell-openai-start-codex
+               agent-shell-antigravity-start-agent
                my/agent-shell-claude-in-directory
                my/agent-shell-codex-in-directory
+               my/agent-shell-antigravity-in-directory
+               my/agent-shell-pi-in-directory
                my/agent-shell-send-command-with-context)
     :init
     (defvar my/agent-shell-command-history nil
@@ -4113,6 +4056,18 @@ keep this before-save-hook guard even with the init.el fix."
       (interactive "DCodex in directory: ")
       (require 'agent-shell-openai)
       (my/agent-shell-in-directory dir #'agent-shell-openai-start-codex))
+
+    (defun my/agent-shell-antigravity-in-directory (dir)
+      "prompt for a directory and start a new antigravity shell."
+      (interactive "DAntigravity in directory: ")
+      (require 'agent-shell-antigravity)
+      (my/agent-shell-in-directory dir #'agent-shell-antigravity-start-agent))
+
+    (defun my/agent-shell-pi-in-directory (dir)
+      "prompt for a directory and start a new pi shell."
+      (interactive "DPi in directory: ")
+      (require 'agent-shell-pi)
+      (my/agent-shell-in-directory dir #'agent-shell-pi-start-agent))
     :config
     (require 'acp)
 
@@ -4182,6 +4137,14 @@ keep this before-save-hook guard even with the init.el fix."
     ;; agent-shell-openai-authentication defaults to login for subscription
     ;; access; api key authentication bills separately.
     (setq agent-shell-openai-codex-environment
+          (agent-shell-make-environment-variables :inherit-env t))
+    ;; `agy acp' reuses the Google login cached by `agy' (run it once in a
+    ;; terminal, or `agy acp --login'); authentication defaults to that login.
+    (setq agent-shell-antigravity-environment
+          (agent-shell-make-environment-variables :inherit-env t))
+    ;; pi-acp wraps pi, which reads its providers' keys from
+    ;; ~/.pi/agent/auth.json (saved by `/login' inside pi).
+    (setq agent-shell-pi-environment
           (agent-shell-make-environment-variables :inherit-env t))
     ;; agent-shell--get-available-models prefers the model session config
     ;; option, then falls back to the list advertised during session creation.
@@ -4547,10 +4510,15 @@ keep this before-save-hook guard even with the init.el fix."
                                            (agent-shell--get-available-models state))
                                  :name)
                         model-id))
+             ;; pi-acp names its efforts "Thinking: high" and offers the same
+             ;; levels again as session modes. Show the level once, bare:
+             ;; the long form pushed context usage off the mode line.
              (effort (agent-shell-get-thought-level-name state))
+             (level (and effort (string-remove-prefix "Thinking: " effort)))
              (mode (agent-shell--resolve-session-mode-name
                     (agent-shell--current-mode-id state)
                     (agent-shell--get-available-modes state)))
+             (mode (and mode (not (string-prefix-p "Thinking: " mode)) mode))
              (usage (map-elt state :usage))
              (used (map-elt usage :context-used))
              (size (map-elt usage :context-size))
@@ -4558,15 +4526,19 @@ keep this before-save-hook guard even with the init.el fix."
               (delq nil
                     (list (when model
                             (my/agent-shell--part
-                             ;; "Opus 5.5" -> "Opus5.5", "Default (recommended)" -> "Default"
+                             ;; "Opus 5.5" -> "Opus5.5", "Default (recommended)" -> "Default",
+                             ;; "provider/Kimi K3.1 Pro" -> "Kimi K3.1 Pro"
                              (replace-regexp-in-string
                               "\\([[:alpha:]]\\) \\([0-9]\\)" "\\1\\2"
-                              (replace-regexp-in-string " *(.*)" "" model))
+                              (replace-regexp-in-string
+                               "\\`[^ ]*/" ""
+                               (replace-regexp-in-string " *(.*)" "" model)))
                              'agent-shell-model (concat "Model: " model)
                              #'agent-shell-set-session-model))
                           (when effort
                             (my/agent-shell--part
-                             (or (cdr (assoc effort my/agent-shell-effort-abbrevs)) (downcase effort))
+                             (or (cdr (assoc-string level my/agent-shell-effort-abbrevs t))
+                                 (downcase level))
                              'agent-shell-thought-level (concat "Effort: " effort)
                              #'agent-shell-set-session-thought-level))
                           (when mode
