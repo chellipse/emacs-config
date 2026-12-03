@@ -2936,6 +2936,10 @@ maps.
                    (c-or-c++-mode . c-or-c++-ts-mode)))
     (add-to-list 'major-mode-remap-alist remap))
 
+  ;; Emacs knows no mode for CUDA sources, which are C++ with a few extra
+  ;; keywords. The remap above turns this into c++-ts-mode.
+  (add-to-list 'auto-mode-alist '("\\.cuh?\\'" . c++-mode))
+
   ;; c-ts-mode's Emacs-source support (DEFUN, FOR_EACH_TAIL) runs a second
   ;; shadow parser over every C buffer, doubling the reparse paid before
   ;; each redisplay: ~25ms a keystroke in a large Lustre file, past the 20ms
@@ -3028,6 +3032,13 @@ maps.
                 c-ts-mode-hook
                 c++-mode-hook
                 c++-ts-mode-hook) #'lsp-deferred)
+    ;; clangd checks a .cu file against a CUDA toolkit, and none is installed
+    ;; here: every CUDA keyword and intrinsic came up as an error. Those
+    ;; buffers get highlighting only.
+    (define-advice lsp-deferred (:before-while () my/not-cuda)
+      "Start no language server in a CUDA source buffer."
+      (not (and buffer-file-name
+                (string-match-p "\\.cuh?\\'" buffer-file-name))))
     :config
     (require 'lsp-modeline)
     (require 'lsp-headerline)
