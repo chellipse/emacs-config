@@ -4991,6 +4991,181 @@ KEEP defaults to 2000; a numeric prefix argument sets it, and a plain
   (map-leader! :n '(global evil-mode-map) "SPC"
                "o M" '("Open Mail!" . mu4e))
 #+end_src
+** =sgn=
+#+begin_src emacs-lisp
+  ;; Signal client. emacs.nix builds sgn from GitHub, since it is not on MELPA,
+  ;; and installs signal-cli, which sgn runs as a device linked to the phone.
+  ;; Link once with M-x sgn-link; history starts from then.
+  (use-package sgn
+    :commands (sgn-dashboard sgn-chat sgn-note-to-self sgn-search sgn-link)
+    :config
+    (defun my/sgn-linked-account ()
+      "Return the number of signal-cli's only account, or nil.
+  Reading signal-cli's own record keeps the number out of this config."
+      (let ((file (expand-file-name "data/accounts.json" sgn-data-directory)))
+        (when (file-readable-p file)
+          (let ((accounts (with-temp-buffer
+                            (insert-file-contents file)
+                            (gethash "accounts" (json-parse-buffer)))))
+            (when (= (length accounts) 1)
+              (let ((number (gethash "number" (aref accounts 0))))
+                (and (stringp number) number)))))))
+
+    (defun my/sgn-set-account (&rest _)
+      "Set `sgn-account' from signal-cli's linked account when it is unset."
+      (unless sgn-account
+        (setq sgn-account (my/sgn-linked-account))))
+
+    ;; `sgn-link' compares the number it linked with `sgn-account', then
+    ;; starts sgn, which refuses to run without one.
+    (advice-add 'sgn-link--check-account :before #'my/sgn-set-account)
+
+    (define-advice sgn-start (:before (&rest _) my/account)
+      (my/sgn-set-account)
+      (unless sgn-account
+        (user-error "No single signal-cli account found; run M-x sgn-link")))
+
+    ;; sgn binds bare keys in its mode maps, which Evil's normal state
+    ;; shadows.
+    (map! :n sgn-dashboard-mode-map
+          "RET" #'sgn-dashboard-open
+          "c" #'sgn-chat
+          "s" #'sgn-search
+          "g r" #'sgn-dashboard-refresh
+          "d" #'sgn-dashboard-mark-read
+          "M" #'sgn-dashboard-toggle-mute
+          "P" #'sgn-dashboard-toggle-pin)
+
+    (map! :n sgn-search-mode-map
+          "RET" #'sgn-search-goto-result
+          "s" #'sgn-search
+          "g r" #'sgn-search-refresh
+          "g j" #'sgn-search-next-result
+          "g k" #'sgn-search-prev-result)
+
+    ;; Emacs also runs the dashboard's window-change hook for a window that
+    ;; has just left the dashboard. sgn then draws the chat list into the
+    ;; buffer that replaced it, such as the input of the chat RET opened.
+    (define-advice sgn-dashboard--on-window-change
+        (:around (fn window) my/dashboard-only)
+      (when (eq (buffer-local-value 'major-mode (window-buffer window))
+                'sgn-dashboard-mode)
+        (funcall fn window)))
+
+    ;; M in the dashboard mutes a chat, and sgn then never announces it.
+    ;; As Signal's own mute can, still announce a message there that
+    ;; mentions me or quotes one of mine.
+    (defun my/sgn-addressed-to-me-p (msg)
+      "Return non-nil if MSG mentions me or quotes a message of mine."
+      (or (sgn-store-self-p (plist-get msg :quote-author))
+          (seq-some (lambda (mention) (sgn-store-self-p (car mention)))
+                    (sgn-format-read-ranges (plist-get msg :mentions-json)))))
+
+    (define-advice sgn-notify-message
+        (:after (chat-id rowid) my/addressed-to-me)
+      (when (and sgn-desktop-notifications
+                 (eql 1 (plist-get (sgn-db-get-chat chat-id) :muted)))
+        (when-let* ((msg (sgn-db-get-message-by-rowid rowid))
+                    ((my/sgn-addressed-to-me-p msg)))
+          (sgn-notify--show chat-id (list msg)))))
+
+    ;; sgn draws every sender's name in the same bold face. Give each person
+    ;; in a chat their own color, in message headers and in quotes.
+    (require 'color)
+
+    (defun my/sgn-name-palette ()
+      "Return the colors names are drawn in, readable on the current theme.
+  Eight hues (red, blue, yellow, violet, teal, orange, pink, green) come
+  first in a bright tone, ordered so that neighbors in the list are far
+  apart, then again in a deep tone. Hues near a strongly colored default
+  foreground are left out: a name in one would pass for ordinary text."
+      (let* ((dark (eq (frame-parameter nil 'background-mode) 'dark))
+             (fg (color-name-to-rgb (or (face-foreground 'default nil t) "")))
+             (fg-lch (and fg (apply #'color-lab-to-lch
+                                    (apply #'color-srgb-to-lab fg))))
+             (avoid (and fg-lch (> (nth 1 fg-lch) 40) (nth 2 fg-lch)))
+             (hues (cl-loop for degrees in '(20 245 105 290 180 65 335 140)
+                            for hue = (degrees-to-radians degrees)
+                            unless (and avoid (< (acos (cos (- hue avoid)))
+                                                 (degrees-to-radians 30)))
+                            collect hue)))
+        (cl-loop for (lightness chroma) in (if dark
+                                               '((76 55) (54 60))
+                                             '((42 55) (62 45)))
+                 nconc (mapcar
+                        (lambda (hue)
+                          (apply #'color-rgb-to-hex
+                                 (append
+                                  (mapcar #'color-clamp
+                                          (apply #'color-lab-to-srgb
+                                                 (color-lch-to-lab
+                                                  lightness chroma hue)))
+                                  '(2))))
+                        hues))))
+
+    (defvar-local my/sgn-name-slots nil
+      "Alist of (SENDER . SLOT) for the colors handed out in this chat.")
+
+    (defun my/sgn-name-color (sender)
+      "Return the color of SENDER in the current chat.
+  The slot comes from SENDER's ID, among the strong tones, so a person
+  tends to keep one color in every chat, and moves on to a free slot when
+  someone else here has it."
+      (let* ((palette (my/sgn-name-palette))
+             (count (length palette))
+             (slot (alist-get sender my/sgn-name-slots nil nil #'equal)))
+        (unless slot
+          (setq slot (mod (string-to-number (substring (md5 sender) 0 6) 16)
+                          (/ count 2)))
+          (let ((taken (mapcar (lambda (entry) (mod (cdr entry) count))
+                               my/sgn-name-slots)))
+            (when (< (length (delete-dups taken)) count)
+              (while (memq slot taken)
+                (setq slot (mod (1+ slot) count)))))
+          (push (cons sender slot) my/sgn-name-slots))
+        (nth (mod slot count) palette)))
+
+    (defun my/sgn-color-name (start sender)
+      "Color SENDER's name where it first appears between START and point.
+  My own name keeps the face sgn gave it."
+      (unless (sgn-store-self-p sender)
+        (let ((end (point)))
+          (save-excursion
+            (goto-char start)
+            (when (search-forward (sgn-contacts-display-sender sender) end t)
+              (add-face-text-property
+               (match-beginning 0) (match-end 0)
+               (list :foreground (my/sgn-name-color sender))))))))
+
+    (define-advice sgn-chat--insert-header
+        (:around (fn sender timestamp) my/color-name)
+      (let ((start (point)))
+        (funcall fn sender timestamp)
+        (my/sgn-color-name start sender)))
+
+    (define-advice sgn-chat--insert-quote
+        (:around (fn author body) my/color-name)
+      (let ((start (point)))
+        (funcall fn author body)
+        (when author
+          (my/sgn-color-name start author))))
+
+    ;; RET sends from the input and opens media or links in the history;
+    ;; q returns to the dashboard. As in agent-shell, C-i jumps to the end
+    ;; of the input and enters insert state, ready to type a message.
+    (map! :n sgn-chat-mode-map
+          "RET" #'sgn-chat-return
+          "g r" #'sgn-load-more-history
+          "q" #'sgn-dashboard
+          [C-i] (cmd! (goto-char (point-max)) (evil-insert 1)))
+
+    ;; Message keys (r R e d f P c) come from a `keymap' text property, which
+    ;; outranks Evil. Free g there so gg and the other g prefixes still work.
+    (define-key sgn-chat-message-map "g" nil))
+
+  (map-leader! :n '(global evil-mode-map) "SPC"
+               "o s" '("Open Signal!" . sgn-dashboard))
+#+end_src
 ** =tramp=
 #+begin_src emacs-lisp
   (setq tramp-default-method "ssh"
