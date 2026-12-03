@@ -1661,6 +1661,11 @@ buffer-local keyword record stays in sync for a clean `whitespace-color-off'."
                  "d" (cmd! (funcall dynamic-diagnostic-fn)))
     (map! :nv '(global evil-mode-map)
           "g e" #'evil-goto-line)
+    ;; Evil starts recording a keyboard macro on q, which I only ever hit by
+    ;; accident. Normal state's map holds the one binding, and visual state
+    ;; inherits it. With it gone, q does nothing in text buffers, and a
+    ;; mode's own q, such as `quit-window', is no longer shadowed.
+    (define-key evil-normal-state-map "q" nil)
     ;; `comment-line' toggles the current line and steps down, so `t t t'
     ;; walks a block -- keep it for normal state only. In visual state it
     ;; reads the Emacs region, which evil expands to the selection before
