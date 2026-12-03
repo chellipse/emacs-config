@@ -1951,6 +1951,19 @@ return suspect paths using the my/file-encrypted-on-disk-p heuristic."
     (add-hook 'undo-tree-pre-save-element-functions
               #'my/undo-tree-drop-property-changes)
 
+    ;; Deleted text (TEXT . POSITION) keeps its text properties, and the same
+    ;; table is written once per `syntax-table' run, about 62 KB each. An
+    ;; auto-revert that replaced the 43 KB agent-shell block left 13,000
+    ;; runs and an 817 MB file. Save the text bare: font-lock puts the
+    ;; properties back when an undo reinserts it.
+    (defun my/undo-tree-bare-deleted-text (element)
+      "Return ELEMENT with the text properties of its deleted text removed."
+      (if (and (consp element) (stringp (car element)))
+          (cons (substring-no-properties (car element)) (cdr element))
+        element))
+    (add-hook 'undo-tree-pre-save-element-functions
+              #'my/undo-tree-bare-deleted-text)
+
     ;; undo-tree writes inserted and deleted text under var/undo-tree-hist/
     ;; without encryption handlers. block history saves and loads for encrypted
     ;; buffers. checking the handler in both functions avoids dependence on hook
