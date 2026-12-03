@@ -5198,10 +5198,18 @@ KEEP defaults to 2000; a numeric prefix argument sets it, and a plain
 ** =org=
 #+begin_src emacs-lisp
   (defun my/org-smart-return ()
+    "Act on what the current line holds.
+  Edit a source block, tick or untick a checkbox, or flip a heading that
+  has a TODO keyword between done and not done. On any other line, call
+  `org-return'."
     (interactive)
-    (if (org-in-src-block-p)
-        (org-edit-special)
-      (org-return)))
+    (cond ((org-in-src-block-p) (org-edit-special))
+          ((org-at-item-checkbox-p) (org-toggle-checkbox))
+          ((and (org-at-heading-p) (org-get-todo-state))
+           (org-todo (if (org-entry-is-done-p)
+                         (org-get-todo-sequence-head (org-get-todo-state))
+                       'done)))
+          (t (org-return))))
 
   (map-after! (org) :n org-mode-map
               "RET" #'my/org-smart-return
