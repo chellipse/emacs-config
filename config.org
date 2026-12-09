@@ -2224,7 +2224,10 @@ copied below, guarded so it only acts in a session.
       "u"   #'my/helix-undo
       "U"   #'my/helix-redo
       "SPC" #'my/helix-to-evil          ; the leader is normal-state only
-      ":"   #'my/helix-to-evil-visual)  ; `x :' runs ex on the selected lines
+      ":"   #'my/helix-to-evil-visual   ; `x :' runs ex on the selected lines
+      "C-f" #'other-window)             ; as in Evil; Hel's is page down
+    (hel-keymap-global-set :state 'insert
+      "C-f" #'other-window)
 
     ;;;; Mode line
     ;; Evil is disabled in session buffers; show Hel's state in doom-modeline's
