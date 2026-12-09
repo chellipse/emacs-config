@@ -1650,7 +1650,9 @@ buffer-local keyword record stays in sync for a clean `whitespace-color-off'."
                  "f" #'consult-buffer
                  ;; every agent buffer, matched by mode rather than by name, so
                  ;; new agents (codex, ...) show up without touching a regexp.
-                 "c" (cmd! (consult-buffer (list my/consult--source-agent-buffer)))
+                 "a" (cmd! (consult-buffer (list my/consult--source-agent-buffer)))
+                 ;; any Signal chat by name, open or not; starts sgn if needed.
+                 "c" #'sgn-chat
                  "l" #'consult-line
                  "L" (cmd! (consult-line-multi t))
                  "s" #'my/consult-line-defun
@@ -5286,18 +5288,25 @@ KEEP defaults to 2000; a numeric prefix argument sets it, and a plain
         (when author
           (my/sgn-color-name start author))))
 
-    ;; RET sends from the input and opens media or links in the history;
-    ;; q returns to the dashboard. As in agent-shell, C-i jumps to the end
-    ;; of the input and enters insert state, ready to type a message.
+    ;; RET sends from the input and opens media or links in the history.
+    ;; q buries the chat and shows what the window held before it, as q
+    ;; does in *Help* and in the dashboard: the dashboard if the chat was
+    ;; opened from there, and a second q then leaves that too. As in
+    ;; agent-shell, C-i jumps to the end of the input and enters insert
+    ;; state, ready to type a message.
     (map! :n sgn-chat-mode-map
           "RET" #'sgn-chat-return
           "g r" #'sgn-load-more-history
-          "q" #'sgn-dashboard
+          "q" #'quit-window
           [C-i] (cmd! (goto-char (point-max)) (evil-insert 1)))
 
-    ;; Message keys (r R e d f P c) come from a `keymap' text property, which
+    ;; Message keys (r R e d F P c) come from a `keymap' text property, which
     ;; outranks Evil. Free g there so gg and the other g prefixes still work.
-    (define-key sgn-chat-message-map "g" nil))
+    ;; Forward is on F rather than sgn's f, which would shadow the f prefix
+    ;; of my buffer-switching keys.
+    (define-key sgn-chat-message-map "g" nil)
+    (define-key sgn-chat-message-map "f" nil)
+    (define-key sgn-chat-message-map "F" #'sgn-forward))
 
   (map-leader! :n '(global evil-mode-map) "SPC"
                "o s" '("Open Signal!" . sgn-dashboard))
