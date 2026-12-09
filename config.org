@@ -3553,7 +3553,10 @@ keep this before-save-hook guard even with the init.el fix."
                 ;; NOTE: evil-collection binds C-c C-z to evil-collection-vterm-toggle-send-escape
                 ;; normally, so this is a workaround for now
                 "C-c C-c" 'vterm--self-insert
-                "I" (cmd! (vterm-reset-cursor-point) (evil-insert 0))))
+                "I" (cmd! (vterm-reset-cursor-point) (evil-insert 0))
+                ;; as in agent-shell and sgn chats: back to the terminal's
+                ;; cursor and into insert state, ready to type.
+                [C-i] (cmd! (vterm-reset-cursor-point) (evil-insert 0))))
 #+end_src
 ** =dired=
 #+begin_src emacs-lisp
