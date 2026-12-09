@@ -4244,9 +4244,9 @@ keep this before-save-hook guard even with the init.el fix."
     ;; my/agent-shell-send-command-with-context for explicit context.
     (setq agent-shell-context-sources '(region))
 
-    ;; disabling the header moves model, reasoning level, session mode, context
-    ;; usage and spinner into mode-line-misc-info. doom-modeline renders these
-    ;; through misc-info, as it does my/buffer-stats-string.
+    ;; agent-shell's own header is off. my/agent-shell--header-line below puts
+    ;; a compact one in its place, so the session's status has a line of its
+    ;; own and competes with nothing on the mode line.
     (setq agent-shell-header-style nil)
     ;; use a braille spinner for the busy indicator.
     (setq agent-shell-busy-indicator-frames
@@ -4354,7 +4354,7 @@ keep this before-save-hook guard even with the init.el fix."
             (recenter 5)))))
     (advice-add 'shell-maker-submit :after #'my/agent-shell-scroll-prompt-to-top)
 
-    ;; compact mode-line segment, replacing agent-shell's "Opus 5.5 ➤ High ➤
+    ;; compact status segment for the header line, replacing agent-shell's "Opus 5.5 ➤ High ➤
     ;; Auto ➤ 131k/1m (13%)" with "Opus5.5·hi·auto 131k/1m". Account
     ;; limits show usage and reset times, e.g. "25@14:29 4@Sun 0". The
     ;; background segment lists running shell commands, with full text on hover.
@@ -4441,12 +4441,13 @@ keep this before-save-hook guard even with the init.el fix."
     (defun my/agent-shell--part (text face help command)
       "TEXT in FACE with HELP as tooltip; mouse-1 runs COMMAND in its window."
       (propertize text 'face face 'help-echo help 'mouse-face 'mode-line-highlight
-                  'local-map (let ((map (make-sparse-keymap)))
-                               (define-key map [mode-line mouse-1]
-                                           (lambda (event)
-                                             (interactive "e")
-                                             (with-selected-window (posn-window (event-start event))
-                                               (call-interactively command))))
+                  'local-map (let ((map (make-sparse-keymap))
+                                   (run (lambda (event)
+                                          (interactive "e")
+                                          (with-selected-window (posn-window (event-start event))
+                                            (call-interactively command)))))
+                               (define-key map [header-line mouse-1] run)
+                               (define-key map [mode-line mouse-1] run)
                                map)))
 
     ;; account limits come from the endpoint claude code's /usage reads, with
@@ -4711,27 +4712,49 @@ keep this before-save-hook guard even with the init.el fix."
                      (my/agent-shell--background-segment state)))
          " ")))
 
-    ;; doom-modeline evaluates the segment twice per mode-line update; build it
-    ;; at most every half second and keep only the busy spinner live.
+    ;; The segment is the shell's header line. On the mode line it ran out of
+    ;; room, or off the window's edge once other packages added their own
+    ;; text. Redisplay can evaluate the header several times per update, so
+    ;; the segment is built at most every half second and only the busy
+    ;; spinner stays live.
     (defvar-local my/agent-shell--mode-line-cache nil
-      "(TIME . STRING) of the last agent-shell mode-line segment, minus the busy frame.")
+      "(TIME . STRING) of the last agent-shell status segment, minus the busy frame.")
 
     (defun my/agent-shell--refresh-mode-line ()
-      "Invalidate the cached mode-line segment in the current buffer."
+      "Invalidate the cached status segment in the current buffer."
       (setq my/agent-shell--mode-line-cache nil)
       (force-mode-line-update))
 
-    (advice-remove 'agent-shell--mode-line-format 'agent-shell--mode-line-format@my/cache)
-    (define-advice agent-shell--mode-line-format (:override () my/compact)
+    (defun my/agent-shell--header-line ()
       "Return the cached compact segment plus the live busy spinner."
-      (when (and (derived-mode-p 'agent-shell-mode)
-                 (memq agent-shell-header-style '(none nil)))
+      (when (derived-mode-p 'agent-shell-mode)
         (let ((now (float-time)))
           (unless (and my/agent-shell--mode-line-cache
                        (< (- now (car my/agent-shell--mode-line-cache)) 0.5))
             (setq my/agent-shell--mode-line-cache (cons now (my/agent-shell--segment))))
           (concat (cdr my/agent-shell--mode-line-cache)
                   (agent-shell--busy-indicator-frame)))))
+
+    ;; With its header style off, agent-shell clears `header-line-format' on
+    ;; every update, so the header is put back after each one.
+    (defun my/agent-shell--set-header-line (&rest _)
+      "Show the compact status segment in the current shell's header line."
+      (when (derived-mode-p 'agent-shell-mode)
+        (setq header-line-format '(:eval (my/agent-shell--header-line)))))
+    (advice-add 'agent-shell--update-header-and-mode-line
+                :after #'my/agent-shell--set-header-line)
+    (add-hook 'agent-shell-mode-hook #'my/agent-shell--set-header-line)
+    ;; Give the shells already open a header when the config is reloaded.
+    (dolist (buffer (buffer-list))
+      (with-current-buffer buffer
+        (my/agent-shell--set-header-line)))
+
+    ;; Nothing of agent-shell's is left on the mode line.
+    (advice-remove 'agent-shell--mode-line-format 'agent-shell--mode-line-format@my/cache)
+    (advice-remove 'agent-shell--mode-line-format 'agent-shell--mode-line-format@my/compact)
+    (define-advice agent-shell--mode-line-format (:override () my/none)
+      "Return nil: the status segment is in the header line."
+      nil)
 
     ;; Desktop notification (via notify-send) when the agent needs you -- it
     ;; either finished its turn or is asking permission to run a tool. Same
