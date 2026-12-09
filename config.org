@@ -5164,6 +5164,47 @@ KEEP defaults to 2000; a numeric prefix argument sets it, and a plain
                     ((my/sgn-addressed-to-me-p msg)))
           (sgn-notify--show chat-id (list msg)))))
 
+    ;; sgn offers a fixed list of 20 reactions. Offer every emoji Emacs
+    ;; knows by name instead, with the ones I have reacted with first, most
+    ;; used at the top.
+    (defun my/sgn-reaction-candidates ()
+      "Return (\"EMOJI name\" . EMOJI) for every emoji, those I use first."
+      (require 'emoji)
+      (emoji--init)
+      (let* ((used (mapcar #'car
+                           (sgn-db-select
+                            "SELECT emoji FROM reactions
+                             WHERE sender IN (?, ?) AND emoji IS NOT NULL
+                             GROUP BY emoji ORDER BY count(*) DESC, max(ts) DESC"
+                            (list sgn-account (sgn-store-self)))))
+             (rest nil))
+        (maphash (lambda (emoji _name)
+                   (unless (member emoji used)
+                     (push emoji rest)))
+                 emoji--names)
+        (mapcar (lambda (emoji)
+                  (cons (concat emoji " " (gethash emoji emoji--names "")) emoji))
+                (append used (nreverse rest)))))
+
+    (define-advice sgn-actions--read-emoji (:override () my/all-emoji)
+      "Read a reaction emoji: any emoji by name, or one typed in."
+      (let* ((candidates (my/sgn-reaction-candidates))
+             (choice (string-trim
+                      (completing-read
+                       "React: "
+                       (lambda (string predicate action)
+                         (if (eq action 'metadata)
+                             ;; Keep my most used reactions at the top.
+                             '(metadata (display-sort-function . identity)
+                                        (cycle-sort-function . identity))
+                           (complete-with-action action candidates string predicate)))))))
+        (cond
+         ((cdr (assoc choice candidates)))
+         ((and (not (string-empty-p choice))
+               (not (string-match-p "[[:alnum:][:space:]]" choice)))
+          choice)
+         (t (user-error "Not an emoji: %s" choice)))))
+
     ;; sgn draws every sender's name in the same bold face. Give each person
     ;; in a chat their own color, in message headers and in quotes.
     (require 'color)
