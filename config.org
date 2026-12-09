@@ -5104,6 +5104,10 @@ KEEP defaults to 2000; a numeric prefix argument sets it, and a plain
     :if (locate-library "sgn") ; optional in emacs.nix
     :commands (sgn-dashboard sgn-chat sgn-note-to-self sgn-search sgn-link)
     :config
+    ;; A chat opens with its latest 200 messages, and g r adds 200 more.
+    ;; sgn's default is 50.
+    (setq sgn-history-page-size 200)
+
     (defun my/sgn-linked-account ()
       "Return the number of signal-cli's only account, or nil.
   Reading signal-cli's own record keeps the number out of this config."
