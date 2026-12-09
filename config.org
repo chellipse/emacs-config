@@ -3333,6 +3333,7 @@ aw-server for editing time reports by project and language. the activitywatch
 nix module manages the server as a user service; reporting tolerates downtime.
 #+begin_src emacs-lisp
   (use-package activity-watch-mode
+    :if (locate-library "activity-watch-mode") ; optional in emacs.nix
     :config
     (global-activity-watch-mode))
 #+end_src
@@ -4905,6 +4906,7 @@ KEEP defaults to 2000; a numeric prefix argument sets it, and a plain
 ** =elfeed=
 #+begin_src emacs-lisp
   (use-package elfeed
+    :if (locate-library "elfeed") ; optional in emacs.nix
     :commands elfeed
     :config
     (map! :n elfeed-show-mode-map
@@ -4966,6 +4968,7 @@ KEEP defaults to 2000; a numeric prefix argument sets it, and a plain
   ;; mu4e handles indexing after manual sync. echo/default.nix adds mu4e
   ;; to the emacs load-path.
   (use-package mu4e
+    :if (locate-library "mu4e") ; only echo installs it
     :commands (mu4e mu4e-compose-new)
     :config
     (setq mu4e-attachment-dir (expand-file-name "~/Downloads")
@@ -5085,8 +5088,9 @@ KEEP defaults to 2000; a numeric prefix argument sets it, and a plain
                    :query "maildir:/proton/Sent"                  :key ?s)
             )))
 
-  (map-leader! :n '(global evil-mode-map) "SPC"
-               "o M" '("Open Mail!" . mu4e))
+  (when (locate-library "mu4e")
+    (map-leader! :n '(global evil-mode-map) "SPC"
+                 "o M" '("Open Mail!" . mu4e)))
 #+end_src
 ** =sgn=
 #+begin_src emacs-lisp
@@ -5094,6 +5098,7 @@ KEEP defaults to 2000; a numeric prefix argument sets it, and a plain
   ;; and installs signal-cli, which sgn runs as a device linked to the phone.
   ;; Link once with M-x sgn-link; history starts from then.
   (use-package sgn
+    :if (locate-library "sgn") ; optional in emacs.nix
     :commands (sgn-dashboard sgn-chat sgn-note-to-self sgn-search sgn-link)
     :config
     (defun my/sgn-linked-account ()
@@ -5308,8 +5313,9 @@ KEEP defaults to 2000; a numeric prefix argument sets it, and a plain
     (define-key sgn-chat-message-map "f" nil)
     (define-key sgn-chat-message-map "F" #'sgn-forward))
 
-  (map-leader! :n '(global evil-mode-map) "SPC"
-               "o s" '("Open Signal!" . sgn-dashboard))
+  (when (locate-library "sgn")
+    (map-leader! :n '(global evil-mode-map) "SPC"
+                 "o s" '("Open Signal!" . sgn-dashboard)))
 #+end_src
 ** =tramp=
 #+begin_src emacs-lisp
