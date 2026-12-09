@@ -2193,6 +2193,31 @@ copied below, guarded so it only acts in a session.
                 (goto-char point)
                 (set-marker (mark-marker) mark)))))))
 
+    ;; Evil pastes whole lines only if the killed text says it is linewise,
+    ;; through a `yank-handler' property that `V y' sets. Hel kills plain
+    ;; text, so after `x y' Evil's p put the lines in the middle of the
+    ;; current one. Mark what Hel copies or cuts from a linewise selection
+    ;; the way Evil does. Hel's own paste and `yank' insert it unchanged.
+    (defvar my/helix--linewise-kill nil
+      "Non-nil while Hel copies or cuts a linewise selection.")
+
+    (defun my/helix--linewise-kill-a (orig &rest args)
+      "Note for `kill-new' whether the selection ORIG acts on is linewise."
+      (let ((my/helix--linewise-kill (and (use-region-p)
+                                          (hel-linewise-selection-p))))
+        (apply orig args)))
+    (advice-add 'hel-copy :around #'my/helix--linewise-kill-a)
+    (advice-add 'hel-cut :around #'my/helix--linewise-kill-a)
+
+    (define-advice kill-new (:filter-args (args) my/helix-linewise)
+      "Mark the text of a linewise Hel selection as linewise for Evil."
+      (if (and my/helix--linewise-kill
+               (string-suffix-p "\n" (car args)))
+          (cons (propertize (car args) 'yank-handler
+                            '(evil-yank-line-handler nil t))
+                (cdr args))
+        args))
+
     ;;;; Session keys
     ;; Hel's global normal-state bindings apply only in session buffers.
     (hel-keymap-global-set :state 'normal
