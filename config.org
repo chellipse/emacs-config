@@ -3307,7 +3307,9 @@ Project-local paths apply without a prompt; =SPC c d= runs the script explicitly
               (shell-maker-set-buffer-name
                buf (agent-shell--format-buffer-name
                     (map-nested-elt (agent-shell--state) '(:agent-config :buffer-name))
-                    new)))))
+                    new))
+              ;; That name has no model in it; put it back.
+              (my/agent-shell--sync-buffer-name))))
         (message "Project %s is now %s" (abbreviate-file-name root) new))))
 #+end_src
 ** =rg=
@@ -4650,14 +4652,62 @@ keep this before-save-hook guard even with the init.el fix."
                          ((my/codex-usage--available-p) (my/codex-usage-refresh 60))))))
     (add-hook 'agent-shell-mode-hook #'my/claude-usage-subscribe)
 
-    (defun my/agent-shell--segment ()
-      "Compact agent-shell mode-line segment, without the busy spinner."
+    (defun my/agent-shell--model ()
+      "Return (SHORT . FULL) names of the session's model, or nil without one.
+    SHORT is the form for a buffer name or the mode line."
       (let* ((state (agent-shell--state))
              (model-id (agent-shell--current-model-id state))
              (model (or (map-elt (seq-find (lambda (m) (equal (map-elt m :model-id) model-id))
                                            (agent-shell--get-available-models state))
                                  :name)
-                        model-id))
+                        model-id)))
+        (when model
+          (cons
+           ;; "Opus 5.5" -> "Opus5.5", "Default (recommended)" -> "Default",
+           ;; "provider/Kimi K3.1 Pro" -> "Kimi K3.1 Pro"
+           (replace-regexp-in-string
+            "\\([[:alpha:]]\\) \\([0-9]\\)" "\\1\\2"
+            (replace-regexp-in-string
+             "\\`[^ ]*/" ""
+             (replace-regexp-in-string " *(.*)" "" model)))
+           model))))
+
+    ;; The model goes in the buffer name, as in "Claude Opus5.5 @ project", so
+    ;; `consult-buffer' matches on it.
+    (defun my/agent-shell--sync-buffer-name (&rest args)
+      "Put the session's model in the current agent-shell buffer's name.
+    Only the text before \" @ \" is rewritten, so a project alias stays. A
+    name without \" @ \" is one given by hand and is left alone. ARGS are
+    those of `agent-shell--update-header-and-mode-line', which this follows."
+      (when-let* (((derived-mode-p 'agent-shell-mode))
+                  ((not (plist-get args :cache-enabled)))  ; a spinner tick
+                  (model (car (my/agent-shell--model)))
+                  (agent (map-nested-elt (agent-shell--state)
+                                         '(:agent-config :buffer-name)))
+                  (name (buffer-name))
+                  ((string-match "\\`.*? @ \\(.*?\\)\\(?:<[0-9]+>\\)?\\'" name))
+                  (project (match-string 1 name))
+                  (wanted (concat agent " " model " @ " project))
+                  ((not (equal wanted (concat (substring name 0 (match-beginning 1))
+                                              project)))))
+        ;; A viewport finds its shell by name, so it is renamed along with it.
+        (let ((viewport (and (boundp 'agent-shell-viewport--suffix)
+                             (get-buffer (concat name agent-shell-viewport--suffix)))))
+          (shell-maker-set-buffer-name (current-buffer) wanted)
+          (when viewport
+            (let ((new (concat (buffer-name) agent-shell-viewport--suffix)))
+              (with-current-buffer viewport (rename-buffer new t)))))))
+    (advice-add 'agent-shell--update-header-and-mode-line
+                :after #'my/agent-shell--sync-buffer-name)
+    ;; Name the shells already open when the config is reloaded.
+    (dolist (buffer (buffer-list))
+      (with-current-buffer buffer
+        (my/agent-shell--sync-buffer-name)))
+
+    (defun my/agent-shell--segment ()
+      "Compact agent-shell mode-line segment, without the busy spinner."
+      (let* ((state (agent-shell--state))
+             (model (my/agent-shell--model))
              ;; pi-acp names its efforts "Thinking: high" and offers the same
              ;; levels again as session modes. Show the level once, bare:
              ;; the long form pushed context usage off the mode line.
@@ -4674,14 +4724,8 @@ keep this before-save-hook guard even with the init.el fix."
               (delq nil
                     (list (when model
                             (my/agent-shell--part
-                             ;; "Opus 5.5" -> "Opus5.5", "Default (recommended)" -> "Default",
-                             ;; "provider/Kimi K3.1 Pro" -> "Kimi K3.1 Pro"
-                             (replace-regexp-in-string
-                              "\\([[:alpha:]]\\) \\([0-9]\\)" "\\1\\2"
-                              (replace-regexp-in-string
-                               "\\`[^ ]*/" ""
-                               (replace-regexp-in-string " *(.*)" "" model)))
-                             'agent-shell-model (concat "Model: " model)
+                             (car model)
+                             'agent-shell-model (concat "Model: " (cdr model))
                              #'agent-shell-set-session-model))
                           (when effort
                             (my/agent-shell--part
