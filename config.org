@@ -5287,11 +5287,74 @@ KEEP defaults to 2000; a numeric prefix argument sets it, and a plain
                (match-beginning 0) (match-end 0)
                (list :foreground (my/sgn-name-color sender))))))))
 
+    ;; A bar in the sender's color runs down the left edge of their header
+    ;; and messages, so one person's messages can be found while scrolling.
+    ;; It is a line prefix, not buffer text. Mine is gray. The block also
+    ;; gets a faint wash of that color across the window, so each person's
+    ;; messages read as one tinted band; mine stay on the plain background.
+    (defvar my/sgn-block-tint 0.1
+      "How much of a sender's color to mix into their messages' background.
+  A fraction of 1; nil for no tint.")
+
+    (defun my/sgn-tint (color)
+      "Return the default background with `my/sgn-block-tint' of COLOR mixed in."
+      (when-let* ((my/sgn-block-tint)
+                  (bg (color-name-to-rgb (or (face-background 'default nil t) "")))
+                  (fg (color-name-to-rgb color)))
+        (apply #'color-rgb-to-hex
+               (append (cl-mapcar (lambda (b f)
+                                    (+ (* (- 1 my/sgn-block-tint) b)
+                                       (* my/sgn-block-tint f)))
+                                  bg fg)
+                       '(2)))))
+
+    (defun my/sgn-bar (start sender)
+      "Draw SENDER's bar and tint beside the lines from START to point."
+      (let* ((self (sgn-store-self-p sender))
+             (color (if self
+                        (face-foreground 'shadow nil t)
+                      (my/sgn-name-color sender)))
+             (tint (and (not self) (my/sgn-tint color)))
+             (wash (and tint (list :background tint)))
+             ;; A stretch of background color fills the whole height of its
+             ;; line, so the bars of adjacent lines join into one. A block
+             ;; glyph such as ▌ leaves a gap between lines. The bar and the
+             ;; padding after it add up to one column.
+             (bar (concat (propertize " " 'display '(space :width 0.4)
+                                      'face (list :background color))
+                          (propertize " " 'display '(space :width 0.6)
+                                      'face wash)))
+             ;; Wrapped text lines up under the body.
+             (indent (propertize "  " 'face wash)))
+        (add-text-properties start (point)
+                             (list 'line-prefix bar
+                                   'wrap-prefix (concat bar indent)))
+        (when tint
+          ;; Appended, so links, quotes and code keep their own backgrounds.
+          (add-face-text-property start (point)
+                                  (list :background tint :extend t) t))))
+
+    ;; sgn's header is a rule across the window, the same for everyone. Make
+    ;; it the name and time alone, after a blank line that sets the block
+    ;; apart from the one above.
     (define-advice sgn-chat--insert-header
         (:around (fn sender timestamp) my/color-name)
+      (unless (bobp)
+        (insert "\n"))
       (let ((start (point)))
         (funcall fn sender timestamp)
-        (my/sgn-color-name start sender)))
+        (save-excursion
+          (forward-char -1)
+          (delete-region (point) (progn (skip-chars-backward "─ ") (point)))
+          (goto-char start)
+          (delete-region start (progn (skip-chars-forward "─ ") (point))))
+        (my/sgn-color-name start sender)
+        (my/sgn-bar start sender)))
+
+    (define-advice sgn-chat--insert-message (:around (fn msg) my/bar)
+      (let ((start (point)))
+        (funcall fn msg)
+        (my/sgn-bar start (plist-get msg :sender))))
 
     (define-advice sgn-chat--insert-quote
         (:around (fn author body) my/color-name)
