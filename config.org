@@ -5222,6 +5222,34 @@ KEEP defaults to 2000; a numeric prefix argument sets it, and a plain
                 (get-text-property (point) 'my/sgn-quote))
         (sgn-open-at-point)))
 
+    ;; sgn attaches files only. Send the image on the clipboard as
+    ;; `agent-shell-send-clipboard-image' does, with the same clipboard
+    ;; tools: save it to a file and attach that. The file stays in a
+    ;; private directory under /tmp, since signal-cli reads it after this
+    ;; returns.
+    (defun my/sgn-send-clipboard-image ()
+      "Send the image on the clipboard to the current Signal chat.
+  Ask for a caption first; quitting there sends nothing."
+      (interactive)
+      (unless (bound-and-true-p sgn-chat-id)
+        (user-error "Not in a Signal chat buffer"))
+      (require 'agent-shell)
+      (let* ((dir (expand-file-name (format "sgn-clipboard-%d" (user-uid))
+                                    temporary-file-directory))
+             (path (progn
+                     (with-file-modes #o700 (make-directory dir t))
+                     (agent-shell--save-clipboard-image :destination-dir dir)))
+             (sent nil))
+        (unwind-protect
+            (let ((caption (read-string
+                            (format "Send clipboard image (%s). Caption (optional): "
+                                    (file-size-human-readable
+                                     (file-attribute-size (file-attributes path)))))))
+              (sgn-attach-file path (unless (string-empty-p caption) caption))
+              (setq sent t))
+          (unless sent
+            (delete-file path)))))
+
     ;; sgn offers a fixed list of 20 reactions. Offer every emoji Emacs
     ;; knows by name instead, with the ones I have reacted with first, most
     ;; used at the top.
@@ -5488,7 +5516,9 @@ KEEP defaults to 2000; a numeric prefix argument sets it, and a plain
     (define-key sgn-chat-message-map "g" nil)
     (define-key sgn-chat-message-map "f" nil)
     (define-key sgn-chat-message-map "F" #'sgn-forward)
-    (define-key sgn-chat-message-map [mouse-1] #'my/sgn-mouse-open))
+    (define-key sgn-chat-message-map [mouse-1] #'my/sgn-mouse-open)
+    ;; Beside sgn's C-c C-a, which attaches a file.
+    (define-key sgn-chat-mode-map (kbd "C-c C-v") #'my/sgn-send-clipboard-image))
 
   (when (locate-library "sgn")
     (map-leader! :n '(global evil-mode-map) "SPC"
