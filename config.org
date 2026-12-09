@@ -3556,7 +3556,12 @@ keep this before-save-hook guard even with the init.el fix."
                 "I" (cmd! (vterm-reset-cursor-point) (evil-insert 0))
                 ;; as in agent-shell and sgn chats: back to the terminal's
                 ;; cursor and into insert state, ready to type.
-                [C-i] (cmd! (vterm-reset-cursor-point) (evil-insert 0))))
+                [C-i] (cmd! (vterm-reset-cursor-point) (evil-insert 0)))
+    ;; evil-collection sends C-f to the terminal in insert state, shadowing
+    ;; the global C-f window cycle. The shell loses forward-char on C-f; the
+    ;; right arrow still does that.
+    (map-after! (evil-collection) :i vterm-mode-map
+                "C-f" #'other-window))
 #+end_src
 ** =dired=
 #+begin_src emacs-lisp
