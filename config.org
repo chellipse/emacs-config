@@ -5178,6 +5178,50 @@ KEEP defaults to 2000; a numeric prefix argument sets it, and a plain
                     ((my/sgn-addressed-to-me-p msg)))
           (sgn-notify--show chat-id (list msg)))))
 
+    ;; Images drawn in the chat make pixel scrolling stutter. Show each as an
+    ;; "[Image: name]" link, which is what sgn falls back to when it cannot
+    ;; draw one. RET or a click on the link opens the image in this window,
+    ;; and q there kills that buffer and returns to the chat.
+    (define-advice sgn-media--insert-image (:override (&rest _) my/no-inline)
+      "Insert nothing and return nil, so sgn shows the image as a link."
+      nil)
+
+    (defun my/sgn-image-quit ()
+      "Kill the image opened from a chat and show the chat again."
+      (interactive)
+      (quit-window t))
+
+    (define-minor-mode my/sgn-image-view-mode
+      "An image opened from a Signal chat; q kills its buffer."
+      :lighter nil
+      :keymap (let ((map (make-sparse-keymap)))
+                (define-key map "q" #'my/sgn-image-quit)
+                map))
+    (evil-define-key* '(normal motion) my/sgn-image-view-mode-map
+      "q" #'my/sgn-image-quit)
+
+    (define-advice sgn-media-open (:around (fn path) my/images-in-emacs)
+      "Open an image file PATH in Emacs; leave other files to FN."
+      (if (and (display-images-p)
+               (when-let* ((type (image-type-from-file-header path)))
+                 (image-type-available-p type)))
+          (progn
+            (find-file path)
+            ;; signal-cli's files may have no extension to pick the mode by.
+            (unless (derived-mode-p 'image-mode)
+              (image-mode))
+            (my/sgn-image-view-mode 1)
+            (evil-normalize-keymaps))
+        (funcall fn path)))
+
+    (defun my/sgn-mouse-open (event)
+      "Move point to the click of EVENT and open the media or quote there."
+      (interactive "e")
+      (mouse-set-point event)
+      (when (or (get-text-property (point) 'sgn-media-path)
+                (get-text-property (point) 'my/sgn-quote))
+        (sgn-open-at-point)))
+
     ;; sgn offers a fixed list of 20 reactions. Offer every emoji Emacs
     ;; knows by name instead, with the ones I have reacted with first, most
     ;; used at the top.
@@ -5348,6 +5392,7 @@ KEEP defaults to 2000; a numeric prefix argument sets it, and a plain
           (delete-region (point) (progn (skip-chars-backward "─ ") (point)))
           (goto-char start)
           (delete-region start (progn (skip-chars-forward "─ ") (point))))
+        (put-text-property start (point) 'my/sgn-header t)
         (my/sgn-color-name start sender)
         (my/sgn-bar start sender)))
 
@@ -5360,8 +5405,69 @@ KEEP defaults to 2000; a numeric prefix argument sets it, and a plain
         (:around (fn author body) my/color-name)
       (let ((start (point)))
         (funcall fn author body)
+        (put-text-property start (point) 'my/sgn-quote t)
+        (put-text-property start (point) 'help-echo "RET: go to this message")
         (when author
           (my/sgn-color-name start author))))
+
+    ;; RET on a quote goes to the message it quotes. One already drawn is a
+    ;; plain jump. An older one means drawing every message back to it, plus
+    ;; half a page beyond for context, so that asks first with the count.
+    ;; C-o comes back.
+    (defun my/sgn-goto-quoted ()
+      "Go to the message quoted by the message at point."
+      (interactive)
+      (let* ((msg (or (sgn-chat-message-at-point)
+                      (user-error "No message here")))
+             (author (plist-get msg :quote-author))
+             (ts (plist-get msg :quote-ts))
+             (target (or (and author ts
+                              (or (sgn-db-get-message sgn-chat-id author ts)
+                                  (and (sgn-store-self-p author)
+                                       (sgn-db-find-own-message
+                                        (delq nil (list sgn-account (sgn-store-self)))
+                                        ts))))
+                         (user-error "The quoted message is not stored here")))
+             (rowid (plist-get target :rowid))
+             (drawn (save-excursion
+                      (goto-char (point-min))
+                      (text-property-search-forward 'sgn-message-rowid rowid t))))
+        (unless drawn
+          ;; The count of messages from the quoted one to the newest, as
+          ;; `sgn-chat--goto-message' counts them.
+          (let* ((newer (sgn-db-select-value
+                         "SELECT count(*) FROM messages WHERE chat_id = ?1
+                            AND (timestamp > ?2 OR (timestamp = ?2 AND rowid >= ?3))
+                            AND (expires_at IS NULL OR expires_at > ?4)"
+                         (list sgn-chat-id (plist-get target :timestamp) rowid
+                               (sgn-db-now))))
+                 (limit (min (+ newer (/ sgn-history-page-size 2))
+                             (max newer (sgn-db-count-messages sgn-chat-id)))))
+            (when (zerop newer)
+              (user-error "The quoted message has expired"))
+            (unless (y-or-n-p (format "Must render %d more messages first; go on? "
+                                      (- limit sgn-chat--limit)))
+              (user-error "Stayed here"))
+            (setq sgn-chat--limit limit)
+            (sgn-chat--redraw)))
+        (evil-set-jump)
+        (unless (sgn-chat--goto-message rowid)
+          (user-error "The quoted message could not be shown"))
+        ;; A message that starts a block begins at the blank line and header
+        ;; above it; land on its text.
+        (while (and (or (eolp) (get-text-property (point) 'my/sgn-header))
+                    (eql rowid (get-text-property (line-beginning-position 2)
+                                                  'sgn-message-rowid)))
+          (forward-line 1))
+        (when (eq (window-buffer) (current-buffer))
+          (recenter))
+        (pulse-momentary-highlight-one-line)))
+
+    (define-advice sgn-open-at-point (:around (fn) my/goto-quoted)
+      "On a quote, go to the quoted message; otherwise leave it to FN."
+      (if (get-text-property (point) 'my/sgn-quote)
+          (my/sgn-goto-quoted)
+        (funcall fn)))
 
     ;; RET sends from the input and opens media or links in the history.
     ;; q buries the chat and shows what the window held before it, as q
@@ -5381,7 +5487,8 @@ KEEP defaults to 2000; a numeric prefix argument sets it, and a plain
     ;; of my buffer-switching keys.
     (define-key sgn-chat-message-map "g" nil)
     (define-key sgn-chat-message-map "f" nil)
-    (define-key sgn-chat-message-map "F" #'sgn-forward))
+    (define-key sgn-chat-message-map "F" #'sgn-forward)
+    (define-key sgn-chat-message-map [mouse-1] #'my/sgn-mouse-open))
 
   (when (locate-library "sgn")
     (map-leader! :n '(global evil-mode-map) "SPC"
