@@ -5300,8 +5300,20 @@ KEEP defaults to 2000; a numeric prefix argument sets it, and a plain
     ;; in a chat their own color, in message headers and in quotes.
     (require 'color)
 
+    (defvar my/sgn--name-palette nil
+      "The palette last computed, as (THEME-COLORS . PALETTE).")
+
     (defun my/sgn-name-palette ()
       "Return the colors names are drawn in, readable on the current theme.
+  Every name and bar drawn asks for it, so it is computed once per theme."
+      (let ((key (list (frame-parameter nil 'background-mode)
+                       (face-foreground 'default nil t))))
+        (unless (equal key (car my/sgn--name-palette))
+          (setq my/sgn--name-palette (cons key (my/sgn--compute-name-palette))))
+        (cdr my/sgn--name-palette)))
+
+    (defun my/sgn--compute-name-palette ()
+      "Return a palette of name colors for the current theme.
   Eight hues (red, blue, yellow, violet, teal, orange, pink, green) come
   first in a bright tone, ordered so that neighbors in the list are far
   apart, then again in a deep tone. Hues near a strongly colored default
@@ -5385,14 +5397,16 @@ KEEP defaults to 2000; a numeric prefix argument sets it, and a plain
                                   bg fg)
                        '(2)))))
 
-    (defun my/sgn-bar (start sender)
-      "Draw SENDER's bar and tint beside the lines from START to point."
-      (let* ((self (sgn-store-self-p sender))
-             (color (if self
-                        (face-foreground 'shadow nil t)
-                      (my/sgn-name-color sender)))
-             (tint (and (not self) (my/sgn-tint color)))
-             (wash (and tint (list :background tint)))
+    (defvar my/sgn--bars (make-hash-table :test 'equal)
+      "Bars built so far, as (LINE-PREFIX WRAP-PREFIX TINT-FACE).
+  The key is (COLOR) for my own, and (COLOR BACKGROUND TINT-AMOUNT) for
+  the tinted ones. Every message drawn needs a bar, and a chat has only a
+  few distinct ones.")
+
+    (defun my/sgn--make-bar (color tint)
+      "Return (LINE-PREFIX WRAP-PREFIX TINT-FACE) for a bar in COLOR.
+  TINT is the background of the block beside it, or nil for none."
+      (let* ((wash (and tint (list :background tint)))
              ;; A stretch of background color fills the whole height of its
              ;; line, so the bars of adjacent lines join into one. A block
              ;; glyph such as ▌ leaves a gap between lines. The bar and the
@@ -5403,13 +5417,30 @@ KEEP defaults to 2000; a numeric prefix argument sets it, and a plain
                                       'face wash)))
              ;; Wrapped text lines up under the body.
              (indent (propertize "  " 'face wash)))
+        (list bar (concat bar indent)
+              (and tint (list :background tint :extend t)))))
+
+    (defun my/sgn-bar (start sender)
+      "Draw SENDER's bar and tint beside the lines from START to point."
+      (let* ((self (sgn-store-self-p sender))
+             (color (if self
+                        (face-foreground 'shadow nil t)
+                      (my/sgn-name-color sender)))
+             (key (if self
+                      (list color)
+                    (list color (face-background 'default nil t)
+                          my/sgn-block-tint)))
+             (parts (or (gethash key my/sgn--bars)
+                        (puthash key
+                                 (my/sgn--make-bar
+                                  color (and (not self) (my/sgn-tint color)))
+                                 my/sgn--bars))))
         (add-text-properties start (point)
-                             (list 'line-prefix bar
-                                   'wrap-prefix (concat bar indent)))
-        (when tint
+                             (list 'line-prefix (nth 0 parts)
+                                   'wrap-prefix (nth 1 parts)))
+        (when (nth 2 parts)
           ;; Appended, so links, quotes and code keep their own backgrounds.
-          (add-face-text-property start (point)
-                                  (list :background tint :extend t) t))))
+          (add-face-text-property start (point) (nth 2 parts) t))))
 
     ;; sgn's header is a rule across the window, the same for everyone. Make
     ;; it the name and time alone, after a blank line that sets the block
