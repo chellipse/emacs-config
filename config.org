@@ -1169,7 +1169,8 @@ Return non-nil if the text already ended with one (or is empty)."
   (define-minor-mode alt-frame-mode
     "Mode for spawning popup buffers in an alt frame, name specified
     by popup-frame-name"
-    :global t)
+    :global t
+    :group 'frames)
 
   (defun display-buffer-in-alt-frame (buffer _alist)
     "Display BUFFER in frame with name of popup-frame-name."
@@ -1599,6 +1600,7 @@ buffer-local keyword record stays in sync for a clean `whitespace-color-off'."
     (define-minor-mode my/fit-selected-window-mode
       "Widen the selected window to `my/fit-columns' using neighbouring space."
       :global t
+      :group 'windows
       (if my/fit-selected-window-mode
           (add-hook 'window-selection-change-functions #'my/fit-selected-window)
         (remove-hook 'window-selection-change-functions #'my/fit-selected-window)))
@@ -2417,6 +2419,7 @@ maps.
       (my/helix-local-mode 1)))
 
   (define-globalized-minor-mode my/helix-mode my/helix-local-mode my/helix--turn-on
+    :group 'emulations
     (if my/helix-mode
         (progn
           (require 'hel-keybindings)
@@ -3667,6 +3670,7 @@ keep this before-save-hook guard even with the init.el fix."
     (define-minor-mode my/treemacs-open-files-mode
       "Show only open files and their ancestor directories in treemacs."
       :global t
+      :group 'treemacs
       (let ((hooks '(find-file-hook kill-buffer-hook after-set-visited-file-name-hook)))
         (setq my/treemacs--open-paths nil)
         (if my/treemacs-open-files-mode
