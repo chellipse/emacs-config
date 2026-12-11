@@ -5954,6 +5954,37 @@ KEEP defaults to 2000; a numeric prefix argument sets it, and a plain
             (sgn-chat-schedule-redraw sgn-chat-id)))))
     (add-hook 'enable-theme-functions #'my/sgn-redraw-all)
 
+    ;; Every change to any chat also refreshes the chat list and the unread
+    ;; count, whether or not they are on screen. sgn's queries for the two
+    ;; read every stored message: 80 ms and 10 ms with 20,000 of them. These
+    ;; return the same from the indexes, in well under a millisecond.
+    (define-advice sgn-db-latest-messages (:override () my/by-index)
+      "Return a hash table from chat ID to that chat's latest message."
+      (let ((table (make-hash-table :test 'equal)))
+        (dolist (row (sgn-db-select
+                      (format
+                       "SELECT %s FROM messages WHERE rowid IN
+                          (SELECT (SELECT m.rowid FROM messages m
+                                   WHERE m.chat_id = chats.id
+                                     AND (m.expires_at IS NULL
+                                          OR m.expires_at > ?1)
+                                   ORDER BY m.timestamp DESC, m.rowid DESC
+                                   LIMIT 1)
+                           FROM chats)"
+                       (string-join sgn-db--message-columns ", "))
+                      (list (sgn-db-now))))
+          (let ((msg (sgn-db--row-to-plist row sgn-db--message-columns)))
+            (puthash (plist-get msg :chat-id) msg table)))
+        table))
+
+    (define-advice sgn-db-total-unread (:override () my/by-index)
+      "Return the number of unread messages in chats that are not muted."
+      (sgn-db-select-value
+       "SELECT coalesce(sum((SELECT count(*) FROM messages m
+                             WHERE m.chat_id = c.id AND m.outgoing = 0
+                               AND m.read_at IS NULL AND m.deleted = 0)), 0)
+        FROM chats c WHERE c.muted = 0"))
+
     ;; RET sends from the input and opens media or links in the history.
     ;; q buries the chat and shows what the window held before it, as q
     ;; does in *Help* and in the dashboard: the dashboard if the chat was
