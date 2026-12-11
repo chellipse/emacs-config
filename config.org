@@ -5533,6 +5533,427 @@ KEEP defaults to 2000; a numeric prefix argument sets it, and a plain
           (my/sgn-goto-quoted)
         (funcall fn)))
 
+    ;; A redraw deletes and reinserts history text. sgn keeps point for the
+    ;; windows showing the chat, but a window showing something else over
+    ;; it, such as an opened image, only remembers its place as markers,
+    ;; which a deletion drops to where the deleted text began. Carry those
+    ;; across the redraw too, so q comes back to the same spot. A window
+    ;; keeps them in its previous-buffers list and in what `quit-window'
+    ;; restores; each is (BUFFER START POINT ...), with START and POINT
+    ;; either markers or plain positions.
+    (defun my/sgn--hidden-positions ()
+      "Return the places in this chat kept by windows not showing it.
+  Each is (CELL . ANCHOR): CELL holds the place, and ANCHOR is what
+  `sgn-chat--anchor' makes of it."
+      (let ((saved nil))
+        (dolist (win (window-list-1 nil 'nomini t))
+          (dolist (entry (list (assq (current-buffer) (window-prev-buffers win))
+                               (nth 1 (window-parameter win 'quit-restore))
+                               (nth 1 (window-parameter win 'quit-restore-prev))))
+            (when (eq (car-safe entry) (current-buffer))
+              ;; The cells holding START and POINT.
+              (dolist (cell (list (cdr entry) (cddr entry)))
+                (when-let* ((pos (if (markerp (car cell))
+                                     (marker-position (car cell))
+                                   (and (integerp (car cell)) (car cell)))))
+                  (push (cons cell (sgn-chat--anchor pos)) saved))))))
+        saved))
+
+    (defun my/sgn--restore-hidden (hidden)
+      "Put back the places HIDDEN, from `my/sgn--hidden-positions'."
+      (pcase-dolist (`(,cell . ,anchor) hidden)
+        (let ((pos (sgn-chat--resolve-anchor anchor)))
+          (if (markerp (car cell))
+              (set-marker (car cell) pos)
+            (setcar cell pos)))))
+
+    (defun my/sgn--restore-positions (anchors hidden all)
+      "Put point, the windows and the HIDDEN places back after a redraw.
+  ANCHORS is what `sgn-chat--save-positions' returned before it. Unless
+  ALL, leave alone the places inside messages: only the end of the
+  history changed, so they did not move."
+      (cl-flet ((moved (anchor) (or all (not (eq (car anchor) 'message)))))
+        (let ((point (cdr (car anchors))))
+          (when (moved point)
+            (goto-char (sgn-chat--resolve-anchor point))))
+        (pcase-dolist (`(,win ,start ,point) (cdr anchors))
+          (when (window-live-p win)
+            (when (moved start)
+              (set-window-start win (sgn-chat--resolve-anchor start) t))
+            (when (moved point)
+              (set-window-point win (sgn-chat--resolve-anchor point)))))
+        (my/sgn--restore-hidden
+         (seq-filter (lambda (place) (moved (cdr place))) hidden))))
+
+    ;; sgn answers every change to a chat (a new message, a reaction, a
+    ;; receipt, a read mark) by drawing the whole history again, which costs
+    ;; time in proportion to how much is loaded. Instead, keep a record of
+    ;; everything each drawn message's text depends on. When the chat
+    ;; changes, read those records again and redraw only the messages whose
+    ;; record differs. A new message is then an append, older history loads
+    ;; as a prepend, a reaction redraws one message, and a change that shows
+    ;; nowhere draws nothing. The first drawing of a chat is still sgn's
+    ;; own, as is any redraw this fails at.
+    (defconst my/sgn--message-columns
+      (let* ((lead '("rowid" "sender" "timestamp"))
+             ;; No text is drawn from these, and reading a chat sets them.
+             (unseen '("read_at" "expire_started_at" "expires_at"))
+             (drawn (seq-difference sgn-db--message-columns
+                                    (append lead unseen))))
+        (cons (append lead drawn)
+              (seq-intersection sgn-db--message-columns unseen)))
+      "sgn's message columns, as (DRAWN . UNSEEN).
+  DRAWN starts with rowid, sender and timestamp.")
+
+    (defconst my/sgn--media-id-at
+      (cl-position "id" sgn-db--media-columns :test #'equal)
+      "Where a media row holds its id.")
+
+    (defvar-local my/sgn--shown nil
+      "A record for each message drawn in the history, oldest first.
+  A record is (STATE . UNSEEN). STATE is everything the message's text is
+  drawn from: (ROW HEADER QUOTED REVEALED REACTIONS REACTORS PINNED MEDIA
+  RECEIPTS), ROW being its drawn columns. UNSEEN is the rest of its row.")
+
+    (defvar-local my/sgn--shown-index nil
+      "Hash table from rowid to record, for `my/sgn--shown'.")
+
+    (defvar-local my/sgn--shown-newest 0
+      "The highest rowid in `my/sgn--shown'.")
+
+    (defvar my/sgn--side nil
+      "While messages are drawn, what was read for them besides their rows.
+  (CHAT-ID SINCE REACTIONS PINS RECEIPTS INDEX), for CHAT-ID's messages
+  from the timestamp SINCE on: three hash tables, and the one from rowid
+  to record.")
+
+    (defvar my/sgn--time-labels (cons 0 (make-hash-table))
+      "Header time labels, as (FILLED-AT . TABLE) from timestamp to label.")
+
+    (defvar my/sgn--media (make-hash-table)
+      "Media read so far: id -> (ROW PLIST FILE), FILE nil while missing.")
+
+    (defun my/sgn--time-label (timestamp)
+      "Return TIMESTAMP as a header shows it.
+  A chat has hundreds of headers, and a label changes only as its message
+  turns a day or a week old, so labels are kept for a minute."
+      (let ((table (cdr my/sgn--time-labels)))
+        (or (gethash timestamp table)
+            (puthash timestamp (sgn-chat--format-timestamp timestamp) table))))
+
+    (defun my/sgn--media-entry (row)
+      "Return (PLIST . FILE) for the media ROW.
+  FILE is where it is on disk, or nil while the file is missing: sgn
+  draws the two differently, so a file turning up must count as a change."
+      (let* ((id (nth my/sgn--media-id-at row))
+             (known (gethash id my/sgn--media)))
+        (unless (and known (equal row (car known)))
+          (setq known (list row
+                            (sgn-db--row-to-plist row sgn-db--media-columns)
+                            nil))
+          (puthash id known my/sgn--media))
+        (unless (nth 2 known)
+          (setcar (nthcdr 2 known) (sgn-media-path (nth 1 known))))
+        (cons (nth 1 known) (nth 2 known))))
+
+    (defun my/sgn--read-state ()
+      "Read what the history should show.
+  Return (RECORDS INDEX SIDE NEWEST): a record for each message as in
+  `my/sgn--shown', the hash table from rowid to record, a value for
+  `my/sgn--side', and the highest rowid."
+      (sgn-db--ensure)
+      (when (> (- (float-time) (car my/sgn--time-labels)) 60)
+        (clrhash (cdr my/sgn--time-labels))
+        (setcar my/sgn--time-labels (float-time)))
+      (let* ((drawn (car my/sgn--message-columns))
+             (last-drawn (1- (length drawn)))
+             (quote-at (cl-position "quote_ts" drawn :test #'equal))
+             (quote-author-at (cl-position "quote_author" drawn :test #'equal))
+             (unseen-count (length (cdr my/sgn--message-columns)))
+             ;; After a row's own columns comes one more: the kinds of
+             ;; receipt it has, for a message of mine.
+             (rows (nreverse
+                    (sqlite-select
+                     sgn-db--connection
+                     (format "SELECT %s,
+                                CASE WHEN outgoing = 1 THEN
+                                  (SELECT group_concat(DISTINCT type)
+                                   FROM receipts
+                                   WHERE target_timestamp = messages.timestamp)
+                                END
+                              FROM messages
+                              WHERE chat_id = ?
+                                AND (expires_at IS NULL OR expires_at > ?)
+                              ORDER BY timestamp DESC, rowid DESC LIMIT ?"
+                             (string-join
+                              (append drawn (cdr my/sgn--message-columns))
+                              ", "))
+                     (list sgn-chat-id (sgn-db-now) sgn-chat--limit))))
+             (since (if rows (nth 2 (car rows)) most-positive-fixnum))
+             (reactions (make-hash-table :test 'equal))
+             (pins (make-hash-table :test 'equal))
+             (media (make-hash-table))
+             (receipts (make-hash-table))
+             (index (make-hash-table :size (length rows)))
+             (interval (* 1000 sgn-message-grouping-interval))
+             (first t) (newest 0) (last-sender nil) (last-ts nil)
+             (records nil))
+        (when rows
+          ;; Newest first, so that pushing leaves each message's list
+          ;; oldest first, as sgn's own query gives it.
+          (pcase-dolist (`(,author ,ts . ,reaction)
+                         (sgn-db-select
+                          "SELECT target_author, target_timestamp, sender, emoji
+                           FROM reactions
+                           WHERE chat_id = ? AND target_timestamp >= ?
+                             AND emoji IS NOT NULL
+                           ORDER BY ts DESC, sender DESC"
+                          (list sgn-chat-id since)))
+            (push reaction (gethash (cons author ts) reactions)))
+          (dolist (pin (sgn-db-select
+                        "SELECT target_author, target_timestamp FROM pins
+                         WHERE chat_id = ?"
+                        (list sgn-chat-id)))
+            (puthash (cons (car pin) (cadr pin)) t pins))
+          (dolist (row (sgn-db-select
+                        (format "SELECT message_rowid, %s FROM media
+                                 WHERE message_rowid IN
+                                   (SELECT rowid FROM messages
+                                    WHERE chat_id = ? AND timestamp >= ?)
+                                 ORDER BY id DESC"
+                                (string-join sgn-db--media-columns ", "))
+                        (list sgn-chat-id since)))
+            (push (my/sgn--media-entry (cdr row)) (gethash (car row) media))))
+        (dolist (row rows)
+          (let* ((rowid (car row))
+                 (sender (nth 1 row))
+                 (ts (nth 2 row))
+                 ;; Cut the row in two after its drawn columns.
+                 (cell (nthcdr last-drawn row))
+                 (unseen (cdr cell))
+                 (received (nth unseen-count unseen))
+                 (target (cons sender ts))
+                 (reacted (gethash target reactions))
+                 (record nil))
+            (setcdr cell nil)
+            (when received
+              (puthash ts (split-string received ",") receipts))
+            (setq record
+                  (cons
+                   (list row
+                         ;; The header, by sgn's rule for when one is due.
+                         ;; Only the first has no blank line above it.
+                         (unless (and (equal sender last-sender) last-ts
+                                      (< (- ts last-ts) interval))
+                           (list first (sgn-contacts-display-sender sender)
+                                 (my/sgn--time-label ts)))
+                         (and (nth quote-at row)
+                              (if-let* ((author (nth quote-author-at row)))
+                                  (sgn-contacts-display-sender author)
+                                t))
+                         (and (memq rowid sgn-chat--revealed) t)
+                         reacted
+                         (mapcar (lambda (reaction)
+                                   (sgn-contacts-display-sender (car reaction)))
+                                 reacted)
+                         (gethash target pins)
+                         (gethash rowid media)
+                         (gethash ts receipts))
+                   unseen))
+            (puthash rowid record index)
+            (push record records)
+            (setq first nil last-sender sender last-ts ts
+                  newest (max newest rowid))))
+        (list (nreverse records) index
+              (list sgn-chat-id since reactions pins receipts index)
+              newest)))
+
+    ;; Drawing a message makes sgn ask the database three or four things
+    ;; about it. Whatever is drawn has just been read in bulk, so answer
+    ;; from that instead.
+    (define-advice sgn-db-get-reactions
+        (:around (fn chat-id author ts) my/read-already)
+      (if (and my/sgn--side (equal chat-id (car my/sgn--side))
+               (>= ts (nth 1 my/sgn--side)))
+          (gethash (cons author ts) (nth 2 my/sgn--side))
+        (funcall fn chat-id author ts)))
+
+    (define-advice sgn-db-pinned-p
+        (:around (fn chat-id author ts) my/read-already)
+      (if (and my/sgn--side (equal chat-id (car my/sgn--side)))
+          (and (gethash (cons author ts) (nth 3 my/sgn--side)) 1)
+        (funcall fn chat-id author ts)))
+
+    (define-advice sgn-db-receipt-types (:around (fn ts) my/read-already)
+      (if (and my/sgn--side (>= ts (nth 1 my/sgn--side)))
+          (gethash ts (nth 4 my/sgn--side))
+        (funcall fn ts)))
+
+    (define-advice sgn-db-get-media (:around (fn rowid) my/read-already)
+      (if-let* ((my/sgn--side)
+                (record (gethash rowid (nth 5 my/sgn--side))))
+          (mapcar #'car (nth 7 (car record)))
+        (funcall fn rowid)))
+
+    (defun my/sgn--draw (record)
+      "Insert the message RECORD describes at point, as sgn draws it."
+      (let* ((state (car record))
+             (row (car state))
+             (from (point)))
+        (when (nth 1 state)
+          (sgn-chat--insert-header (nth 1 row) (nth 2 row)))
+        (sgn-chat--insert-message
+         (nconc (sgn-db--row-to-plist row (car my/sgn--message-columns))
+                (sgn-db--row-to-plist (cdr record)
+                                      (cdr my/sgn--message-columns))))
+        (add-text-properties from (point)
+                             (list 'sgn-message-rowid (car row)
+                                   'keymap sgn-chat-message-map
+                                   'read-only t
+                                   'front-sticky '(read-only)
+                                   'rear-nonsticky '(read-only)))))
+
+    (defun my/sgn--block-start (rowid floor remaining)
+      "Return where the text of the drawn message ROWID starts.
+  It starts at FLOOR or later, and is one of the last REMAINING messages
+  drawn. Signal an error if it has no text."
+      (or
+       ;; Near the end, as most changes are: step back message by message.
+       (and (<= remaining 32)
+            (let ((pos (marker-position sgn-chat--prompt-start)))
+              (dotimes (_ remaining)
+                (setq pos (previous-single-property-change
+                           pos 'sgn-message-rowid nil floor)))
+              (and (< pos sgn-chat--prompt-start)
+                   (eql (get-text-property pos 'sgn-message-rowid) rowid)
+                   pos)))
+       (text-property-any floor sgn-chat--prompt-start
+                          'sgn-message-rowid rowid)
+       (error "Message %s has no text in the buffer" rowid)))
+
+    (defun my/sgn--block-end (start)
+      "Return where the text of the message starting at START ends."
+      (next-single-property-change start 'sgn-message-rowid nil
+                                   sgn-chat--prompt-start))
+
+    (defun my/sgn--update (records index)
+      "Edit the history from what `my/sgn--shown' describes into RECORDS.
+  INDEX is the hash table from rowid to record for RECORDS."
+      (let ((old my/sgn--shown)
+            (new records)
+            (old-index (copy-hash-table my/sgn--shown-index))
+            (remaining (length my/sgn--shown))
+            (anchors (sgn-chat--save-positions))
+            (hidden (my/sgn--hidden-positions))
+            (old-end (marker-position sgn-chat--prompt-start))
+            ;; Whether anything changed, and anything before the end.
+            (changed nil) (inside nil))
+        (let ((inhibit-read-only t)
+              (buffer-undo-list t)
+              ;; No drawn message that is still to come starts before FLOOR.
+              ;; POS is where the next one starts, when that is known.
+              (floor (point-min))
+              (pos nil))
+          (save-excursion
+            ;; As in `sgn-chat--redraw': the prompt moves past the history.
+            (set-marker-insertion-type sgn-chat--prompt-start t)
+            (unwind-protect
+                (while (or old new)
+                  (let* ((was (car old))
+                         (now (car new))
+                         (was-id (car (car (car was))))
+                         (now-id (car (car (car now)))))
+                    (cond
+                     ;; Drawn, and nothing it is drawn from changed.
+                     ((and was now (equal (car was) (car now)))
+                      (setq old (cdr old) new (cdr new)
+                            remaining (1- remaining) pos nil))
+                     ;; A message not drawn yet goes in here, before WAS.
+                     ((and now (not (gethash now-id old-index)))
+                      (goto-char (cond ((null was) sgn-chat--prompt-start)
+                                       (pos)
+                                       (t (my/sgn--block-start
+                                           was-id floor remaining))))
+                      (my/sgn--draw now)
+                      (setq pos (point) floor (point) changed t
+                            inside (or inside (and was t))
+                            new (cdr new)))
+                     ;; WAS is drawn. Replace its text if NOW is the same
+                     ;; message; otherwise it is gone, or it moved and is
+                     ;; drawn again where it turns up.
+                     (t
+                      (let ((start (or pos (my/sgn--block-start
+                                            was-id floor remaining))))
+                        (delete-region start (my/sgn--block-end start))
+                        (goto-char start)
+                        (if (eql was-id now-id)
+                            (progn (my/sgn--draw now)
+                                   (setq new (cdr new)))
+                          (remhash was-id old-index))
+                        (setq pos (point) floor (point) changed t inside t
+                              old (cdr old) remaining (1- remaining)))))))
+              (set-marker-insertion-type sgn-chat--prompt-start nil))))
+        (when changed
+          (sgn-chat--fix-input-marker)
+          (sgn-chat--shift-undo (- sgn-chat--prompt-start old-end))
+          (my/sgn--restore-positions anchors hidden inside))))
+
+    (define-advice sgn-chat--redraw (:around (fn) my/incremental)
+      "Redraw only the messages that changed, where that can be done."
+      (when my/sgn--shown
+        ;; sgn shows the latest `sgn-chat--limit' messages, so each new one
+        ;; would push the oldest drawn one out. Keep what is on screen:
+        ;; raise the limit by the number stored since the last redraw. The
+        ;; plus sign keeps SQLite from going through every message of the
+        ;; chat; it then reads only the few rows after that rowid.
+        (setq sgn-chat--limit
+              (+ sgn-chat--limit
+                 (sgn-db-select-value
+                  "SELECT count(*) FROM messages
+                   WHERE rowid > ? AND +chat_id = ?
+                     AND (expires_at IS NULL OR expires_at > ?)"
+                  (list my/sgn--shown-newest sgn-chat-id (sgn-db-now))))))
+      (pcase-let ((`(,records ,index ,side ,newest) (my/sgn--read-state)))
+        (let ((my/sgn--side side))
+          (if (and my/sgn--shown
+                   (condition-case err
+                       (progn (my/sgn--update records index) t)
+                     (error
+                      (message "sgn: partial redraw failed, drawing it all: %S"
+                               err)
+                      nil)))
+              ;; What `sgn-chat--redraw' does besides drawing the history.
+              (progn
+                (when (timerp sgn-chat--redraw-timer)
+                  (cancel-timer sgn-chat--redraw-timer))
+                (setq sgn-chat--redraw-timer nil)
+                (sgn-chat--update-buffer-name)
+                (setq header-line-format (sgn-chat--header-line)))
+            (let ((hidden (my/sgn--hidden-positions)))
+              (funcall fn)
+              (my/sgn--restore-hidden hidden))))
+        (setq my/sgn--shown records
+              my/sgn--shown-index index
+              my/sgn--shown-newest newest)))
+
+    ;; Left in a running session by earlier versions of the above, where a
+    ;; reload does not remove them.
+    (advice-remove 'sgn-chat--redraw 'sgn-chat--redraw@my/keep-hidden-positions)
+    (advice-remove 'sgn-chat--redraw 'sgn-chat--redraw@my/remember-drawn)
+    (advice-remove 'sgn-chat--redraw-buffer
+                   'sgn-chat--redraw-buffer@my/tail-only)
+
+    ;; Names and bars take their colors from the theme, and only messages
+    ;; that change are drawn again, so a new theme draws every chat afresh.
+    (defun my/sgn-redraw-all (&rest _)
+      "Draw every open chat from scratch at its next chance."
+      (dolist (buffer (buffer-list))
+        (with-current-buffer buffer
+          (when (and (derived-mode-p 'sgn-chat-mode) sgn-chat-id)
+            (setq my/sgn--shown nil)
+            (sgn-chat-schedule-redraw sgn-chat-id)))))
+    (add-hook 'enable-theme-functions #'my/sgn-redraw-all)
+
     ;; RET sends from the input and opens media or links in the history.
     ;; q buries the chat and shows what the window held before it, as q
     ;; does in *Help* and in the dashboard: the dashboard if the chat was
