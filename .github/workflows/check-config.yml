@@ -18,7 +18,8 @@ permissions:
   contents: read
 
 jobs:
-  check-formatting:
+  check:
+    name: Formatting, loading and compiling
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
