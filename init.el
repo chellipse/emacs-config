@@ -69,12 +69,13 @@
 
 (set 'load-prefer-newer noninteractive)
 
+(defun athame-init--reset-inhibited-vars-h ()
+  (setq-default inhibit-redisplay nil inhibit-message nil)
+  (remove-hook 'after-init-hook #'athame-init--reset-inhibited-vars-h))
+
 (when (not after-init-time)  ; nil until after-init-hook has run
   (setq-default inhibit-redisplay t
                 inhibit-message (not init-file-debug))
-  (defun athame-init--reset-inhibited-vars-h ()
-    (setq-default inhibit-redisplay nil inhibit-message nil)
-    (remove-hook 'after-init-hook #'athame-init--reset-inhibited-vars-h))
   (add-hook 'after-init-hook #'athame-init--reset-inhibited-vars-h -100))
 
 (setq-default inhibit-x-resources t
