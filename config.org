@@ -6006,7 +6006,20 @@ KEEP defaults to 2000; a numeric prefix argument sets it, and a plain
     (define-key sgn-chat-message-map "F" #'sgn-forward)
     (define-key sgn-chat-message-map [mouse-1] #'my/sgn-mouse-open)
     ;; Beside sgn's C-c C-a, which attaches a file.
-    (define-key sgn-chat-mode-map (kbd "C-c C-v") #'my/sgn-send-clipboard-image))
+    (define-key sgn-chat-mode-map (kbd "C-c C-v") #'my/sgn-send-clipboard-image)
+
+    ;; This config is loaded as source, so its functions run in the
+    ;; interpreter. Those above run for every message drawn; compiling them
+    ;; takes some 20 ms here and makes drawing about a third faster.
+    (require 'bytecomp)
+    (mapatoms
+     (lambda (symbol)
+       (when (and (fboundp symbol)
+                  (string-match-p "\\`my/sgn\\|\\`sgn-.*@my/" (symbol-name symbol))
+                  (interpreted-function-p (symbol-function symbol)))
+         (let ((byte-compile-warnings nil))
+           (with-demoted-errors "sgn: could not compile: %S"
+             (byte-compile symbol)))))))
 
   (when (locate-library "sgn")
     (map-leader! :n '(global evil-mode-map) "SPC"
