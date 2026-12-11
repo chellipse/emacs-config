@@ -1138,12 +1138,12 @@ Return non-nil if the text already ended with one (or is empty)."
                 (unless (memq status '(0 1))
                   (user-error "diff3 failed (exit %s)" status))
                 ;; Record the disk version as the synchronized undo state.
-                (replace-buffer-contents disk-buf 1.0)
+                (replace-region-contents (point-min) (point-max) disk-buf 1.0)
                 (set-visited-file-modtime disk-time)
                 (set-buffer-modified-p nil)
                 (undo-boundary)
                 ;; Keep the merged edits in a separate undo step.
-                (replace-buffer-contents merged-buf 1.0)
+                (replace-region-contents (point-min) (point-max) merged-buf 1.0)
                 (setq conflicts (= status 1)))
             (mapc #'delete-file (list mine base theirs))
             (mapc #'kill-buffer (list base-buf disk-buf merged-buf)))
@@ -3514,7 +3514,7 @@ keep this before-save-hook guard even with the init.el fix."
       (let ((default-directory
              (or (magit-toplevel (expand-file-name repo))
                  (user-error "Not a git repository: %s" repo))))
-        (unless (magit-rev-verify-commit rev)
+        (unless (magit-commit-p rev)
           (user-error "No commit %s in %s" rev (abbreviate-file-name default-directory)))
         (magit-show-commit rev)))
     :custom
@@ -3843,6 +3843,13 @@ keep this before-save-hook guard even with the init.el fix."
             (zlib-decompress-region (point-min) (point-max)))
           (buffer-string))))
 
+    (defun my/w3m--dom-text (dom)
+      "Return the text under DOM, with a space between its pieces.
+  `dom-texts' is obsolete, but its successor `dom-inner-text' joins the
+  pieces with nothing between them, which runs words together."
+      (with-suppressed-warnings ((obsolete dom-texts))
+        (dom-texts dom " ")))
+
     (defun my/w3m--eww-text (html)
       "Main text of HTML by eww's readability heuristic, or nil."
       (require 'eww)
@@ -3850,7 +3857,7 @@ keep this before-save-hook guard even with the init.el fix."
                          (insert (decode-coding-string html 'undecided))
                          (libxml-parse-html-region (point-min) (point-max))))
                   (body (car (dom-by-tag (eww-readable-dom dom) 'body))))
-        (dom-texts body " ")))
+        (my/w3m--dom-text body)))
 
     (defun my/w3m--locate-text (text)
       "Return (BEG . END) of TEXT's words in the rendered page, or nil.
@@ -3928,9 +3935,9 @@ keep this before-save-hook guard even with the init.el fix."
                             (unless (process-live-p p)
                               (let ((text (and (zerop (process-exit-status p))
                                                (with-current-buffer out
-                                                 (dom-texts (libxml-parse-html-region
-                                                             (point-min) (point-max))
-                                                            " ")))))
+                                                 (my/w3m--dom-text
+                                                  (libxml-parse-html-region
+                                                   (point-min) (point-max)))))))
                                 (kill-buffer out)
                                 (finish (or text (my/w3m--eww-text html)))))))))
               (process-send-string proc html)
