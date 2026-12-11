@@ -1,0 +1,76 @@
+name: Check formatting
+
+# Loads the whole config in batch and checks that every code block in
+# config.org is indented as Emacs would indent it; see
+# ci-check-formatting.sh. A config that fails to load fails the check too.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check-formatting:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      # Emacs itself comes prebuilt from the emacs-overlay cache.
+      - uses: cachix/install-nix-action@v32
+        with:
+          extra_nix_config: |
+            extra-substituters = https://nix-community.cachix.org
+            extra-trusted-public-keys = nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs=
+
+      # The Emacs packages are in no public cache, and compiling them all
+      # takes a while, so the built Nix store is kept between runs. Which
+      # store this run needs is only known once the Emacs below is
+      # evaluated, so start from the newest one saved; the build then makes
+      # up whatever has changed since.
+      - name: Restore the Nix store
+        uses: nix-community/cache-nix-action/restore@v7
+        with:
+          primary-key: nix-${{ runner.os }}-none
+          restore-prefixes-first-match: nix-${{ runner.os }}-
+
+      # The Emacs this config runs in, as the system flake defines it for
+      # the host echo: the same packages at the same versions, read from
+      # the HEAD of that repository each run, so there is no package list
+      # or lock file to keep in step here. Only the Emacs underneath is
+      # swapped for the one emacs-overlay publishes, since the host's own
+      # is compiled for its processor: no cache has it, and it may not run
+      # on another machine.
+      - name: Build Emacs with its packages
+        id: emacs
+        env:
+          EMACS_EXPR: |
+            let
+              echo = (builtins.getFlake "git+https://codeberg.org/chellipse/fw-nix-flake").nixosConfigurations.echo;
+            in
+            (echo.extendModules {
+              modules = [ ({ pkgs, ... }: { chellipse.lang.emacs.package = pkgs.emacs-unstable-pgtk; }) ];
+            }).config.services.emacs.package
+        run: |
+          # --impure, as the flake is not pinned to a revision.
+          nix build --impure --expr "$EMACS_EXPR" --out-link ci-emacs --print-build-logs
+          store_path=$(readlink ci-emacs)
+          echo "Built $store_path"
+          echo "hash=$(basename "$store_path" | cut -d- -f1)" >> "$GITHUB_OUTPUT"
+
+      # Saved under the hash of what was built, and skipped when a store
+      # for that is saved already: a new one is only uploaded when the
+      # packages or their versions change.
+      - name: Save the Nix store
+        uses: nix-community/cache-nix-action/save@v7
+        with:
+          primary-key: nix-${{ runner.os }}-${{ steps.emacs.outputs.hash }}
+          # First drop everything the build above does not keep.
+          gc-max-store-size-linux: 1K
+
+      - name: Check formatting
+        run: PATH="$PWD/ci-emacs/bin:$PATH" ./ci-check-formatting.sh

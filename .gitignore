@@ -15,4 +15,6 @@
 !themes/**
 !ci-check-formatting.sh
 !check-formatting.el
+!.github
+!.github/**
 /themes/my-frankenone-capture-theme.el
