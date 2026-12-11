@@ -2890,8 +2890,9 @@ maps.
 #+end_src
 ** =python-ts-mode=
 #+begin_src emacs-lisp
-  (use-package python-ts-mode
-    :mode "\\.py\\'")
+  ;; the mode is defined in python.el; there is no python-ts-mode library
+  (use-package python
+    :mode ("\\.py\\'" . python-ts-mode))
 
   ;; use globally installed pylsp (via uv tool install python-lsp-server)
   (setq lsp-pylsp-server-command '("pylsp"))
@@ -3019,8 +3020,9 @@ maps.
 ** =bash-ts-mode=
 #+begin_src emacs-lisp
   ;; TODO test this?
-  (use-package bash-ts-mode
-    :mode "\\.sh\\'")
+  ;; the mode is defined in sh-script.el; there is no bash-ts-mode library
+  (use-package sh-script
+    :mode ("\\.sh\\'" . bash-ts-mode))
 #+end_src
 ** =nroff-mode=
 #+begin_src emacs-lisp
