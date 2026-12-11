@@ -2501,6 +2501,8 @@ maps.
                consult-theme
                consult-recent-file)
     :init
+    ;; in a library of its own, which nothing else loads
+    (autoload 'consult-flymake "consult-flymake" nil t)
     (defvar dynamic-diagnostic-fn #'consult-flymake
       "Consult diagnostics dyn fn, changes between consult-flymake and consult-flycheck based on mode")
     (add-hook 'flymake-mode-hook (cmd! (setq dynamic-diagnostic-fn #'consult-flymake)))
@@ -2542,6 +2544,7 @@ maps.
     (require 'consult-xref)
     (require 'consult-imenu)
     (require 'consult-org)
+    (require 'consult-register)
     (setq imenu-max-item-length 120)
     (advice-add #'register-preview :override #'consult-register-window)
     (setq register-preview-delay 0.5)
