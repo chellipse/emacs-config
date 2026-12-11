@@ -1171,7 +1171,7 @@ Return non-nil if the text already ended with one (or is empty)."
     by popup-frame-name"
     :global t)
 
-  (defun display-buffer-in-alt-frame (buffer alist)
+  (defun display-buffer-in-alt-frame (buffer _alist)
     "Display BUFFER in frame with name of popup-frame-name."
     (if alt-frame-mode
         (let* ((frame (get-or-create-popup-frame))
@@ -5849,9 +5849,8 @@ KEEP defaults to 2000; a numeric prefix argument sets it, and a plain
       (next-single-property-change start 'sgn-message-rowid nil
                                    sgn-chat--prompt-start))
 
-    (defun my/sgn--update (records index)
-      "Edit the history from what `my/sgn--shown' describes into RECORDS.
-  INDEX is the hash table from rowid to record for RECORDS."
+    (defun my/sgn--update (records)
+      "Edit the history from what `my/sgn--shown' describes into RECORDS."
       (let ((old my/sgn--shown)
             (new records)
             (old-index (copy-hash-table my/sgn--shown-index))
@@ -5930,7 +5929,7 @@ KEEP defaults to 2000; a numeric prefix argument sets it, and a plain
         (let ((my/sgn--side side))
           (if (and my/sgn--shown
                    (condition-case err
-                       (progn (my/sgn--update records index) t)
+                       (progn (my/sgn--update records) t)
                      (error
                       (message "sgn: partial redraw failed, drawing it all: %S"
                                err)
@@ -6119,7 +6118,7 @@ KEEP defaults to 2000; a numeric prefix argument sets it, and a plain
   (add-hook 'org-babel-after-execute-hook 'org-display-inline-images)
 
   (setq org-confirm-babel-evaluate
-        (lambda (lang body)
+        (lambda (lang _body)
           (not (member lang '("gnuplot" "rust")))))
 
   (defun my-gnuplot-unique-filename ()
