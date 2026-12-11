@@ -2571,7 +2571,6 @@ maps.
                         (consult--buffer-query :sort 'visibility
                                                :as #'buffer-name
                                                :predicate (lambda (buf)
-                                                            (buffer-local-value 'buffer-file-name buf)
                                                             (file-remote-p (buffer-local-value 'default-directory buf))))))
       "Remote/TRAMP buffer source for `consult-buffer'.")
     (add-to-list 'consult-buffer-sources 'consult--source-tramp-buffer 'append)
