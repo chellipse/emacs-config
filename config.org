@@ -2854,6 +2854,7 @@ maps.
               (lambda () (modify-syntax-entry ?_ "w")))
 
     (after! (eglot)
+            (defvar eglot-server-programs)
             (add-hook 'rust-ts-mode-hook 'eglot-ensure)
             (add-to-list 'eglot-server-programs
                          '(rust-ts-mode . ("rust-analyzer"))))
@@ -3027,8 +3028,8 @@ maps.
 #+begin_src emacs-lisp
   ;; nroff-view renders through man, which shows the page in the other
   ;; window by default. replace the nroff buffer's window instead.
+  (defvar Man-notify-method) ; man.el's; declared so the let binds it, not a lexical
   (define-advice nroff-view (:around (orig) my/same-window)
-    ;; load man first so the let binds its special variable, not a lexical.
     (require 'man)
     (let ((Man-notify-method 'pushy))
       (funcall orig)))
@@ -5269,6 +5270,7 @@ KEEP defaults to 2000; a numeric prefix argument sets it, and a plain
     ;; sgn offers a fixed list of 20 reactions. Offer every emoji Emacs
     ;; knows by name instead, with the ones I have reacted with first, most
     ;; used at the top.
+    (defvar emoji--names) ; emoji.el's table of names, filled by `emoji--init'
     (defun my/sgn-reaction-candidates ()
       "Return (\"EMOJI name\" . EMOJI) for every emoji, those I use first."
       (require 'emoji)
