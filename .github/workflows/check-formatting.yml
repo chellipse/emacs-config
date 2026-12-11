@@ -1,8 +1,12 @@
-name: Check formatting
+name: Check config
 
-# Loads the whole config in batch and checks that every code block in
-# config.org is indented as Emacs would indent it; see
-# ci-check-formatting.sh. A config that fails to load fails the check too.
+# Two checks, each of which loads the whole config in batch:
+#
+# - ci-check-formatting.sh: every code block in config.org is indented as
+#   Emacs would indent it.
+# - ci-check-config.sh: the config loads without an error or a warning,
+#   and so does every package it sets up, including those a normal start
+#   leaves for later; and the byte compiler has no warning about it.
 
 on:
   push:
@@ -74,3 +78,8 @@ jobs:
 
       - name: Check formatting
         run: PATH="$PWD/ci-emacs/bin:$PATH" ./ci-check-formatting.sh
+
+      # Also when the formatting is off, so that one run reports both.
+      - name: Check that the config loads and compiles
+        if: ${{ !cancelled() && steps.emacs.outcome == 'success' }}
+        run: PATH="$PWD/ci-emacs/bin:$PATH" ./ci-check-config.sh
