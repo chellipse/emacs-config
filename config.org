@@ -1629,6 +1629,7 @@ buffer-local keyword record stays in sync for a clean `whitespace-color-off'."
                  "o o" '("Codex in directory" . my/agent-shell-codex-in-directory)
                  "o g" '("Antigravity in directory" . my/agent-shell-antigravity-in-directory)
                  "o p" '("Pi in directory" . my/agent-shell-pi-in-directory)
+                 "o P" '("Muse Ember in directory" . my/agent-shell-pi-muse-ember-in-directory)
                  "o A" nil
                  "o m" '("Open a MAGIT!" . magit)
                  "o t" '("Open Treemacs!" . treemacs)
@@ -4082,6 +4083,7 @@ keep this before-save-hook guard even with the init.el fix."
                my/agent-shell-codex-in-directory
                my/agent-shell-antigravity-in-directory
                my/agent-shell-pi-in-directory
+               my/agent-shell-pi-muse-ember-in-directory
                my/agent-shell-send-command-with-context)
     :init
     (defvar my/agent-shell-command-history nil
@@ -4235,6 +4237,18 @@ keep this before-save-hook guard even with the init.el fix."
       (interactive "DPi in directory: ")
       (require 'agent-shell-pi)
       (my/agent-shell-in-directory dir #'agent-shell-pi-start-agent))
+
+    ;; Meta's Muse Ember 1.1, through pi. The provider is defined in
+    ;; ~/.pi/agent/models.json, with its key read from ~/.config/meta/api_key.
+    (defun my/agent-shell-pi-muse-ember-in-directory (dir)
+      "prompt for a directory and start a pi shell on muse ember 1.1."
+      (interactive "DMuse Ember in directory: ")
+      (require 'agent-shell-pi)
+      (let ((config (agent-shell-pi-make-agent-config)))
+        (setf (alist-get :default-model-id config)
+              (lambda () "meta/muse-ember-1.1"))
+        (my/agent-shell-in-directory
+         dir (lambda () (agent-shell--dwim :config config :new-shell t)))))
     :config
     (require 'acp)
 
