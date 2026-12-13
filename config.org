@@ -4681,13 +4681,19 @@ keep this before-save-hook guard even with the init.el fix."
 
     (defun my/agent-shell--model ()
       "Return (SHORT . FULL) names of the session's model, or nil without one.
-    SHORT is the form for a buffer name or the mode line."
+    SHORT is the form for a buffer name or the mode line.
+    When the model ID is \"default\", resolve it from the entry's description
+    \(where claude-agent-acp puts the concrete model name)."
       (let* ((state (agent-shell--state))
              (model-id (agent-shell--current-model-id state))
-             (model (or (map-elt (seq-find (lambda (m) (equal (map-elt m :model-id) model-id))
-                                           (agent-shell--get-available-models state))
-                                 :name)
-                        model-id)))
+             (entry (seq-find (lambda (m) (equal (map-elt m :model-id) model-id))
+                              (agent-shell--get-available-models state)))
+             (desc (map-elt entry :description))
+             (resolved (and (equal model-id "default")
+                            (stringp desc)
+                            (not (string-empty-p (string-trim desc)))
+                            (string-trim (car (split-string desc " *[·]")))))
+             (model (or resolved (map-elt entry :name) model-id)))
         (when model
           (cons
            ;; "Opus 5.5" -> "Opus5.5", "Default (recommended)" -> "Default",
@@ -4697,7 +4703,7 @@ keep this before-save-hook guard even with the init.el fix."
             (replace-regexp-in-string
              "\\`[^ ]*/" ""
              (replace-regexp-in-string " *(.*)" "" model)))
-           model))))
+           (if resolved (format "%s (default)" resolved) model)))))
 
     ;; The model goes in the buffer name, as in "Claude Opus5.5 @ project", so
     ;; `consult-buffer' matches on it.
@@ -4780,6 +4786,8 @@ keep this before-save-hook guard even with the init.el fix."
                      (pcase (my/agent-shell--agent-id)
                        ('claude-code (my/claude-usage--string))
                        ('codex (my/codex-usage--string)))
+                     (and (fboundp 'agent-crew-header-segment)
+                          (agent-crew-header-segment))
                      (my/agent-shell--background-segment state)))
          " ")))
 
@@ -4926,6 +4934,12 @@ KEEP defaults to 2000; a numeric prefix argument sets it, and a plain
     ;; during trackpad scrolling (see Scroll).
     (add-hook 'agent-shell-mode-hook
               (lambda () (setq-local scroll-margin (max 1 scroll-margin)))))
+#+end_src
+** =agent-crew=
+#+begin_src emacs-lisp
+  (use-package agent-crew
+    :load-path "lisp"
+    :demand t)
 #+end_src
 ** =elfeed=
 #+begin_src emacs-lisp
