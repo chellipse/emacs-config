@@ -2741,17 +2741,6 @@ maps.
                 haskell-ts-mode-hook
                 emacs-lisp-mode-hook) #'apheleia-mode))
 #+end_src
-** =flycheck=
-#+begin_src emacs-lisp
-  (use-package flycheck
-    :defer t
-    :init
-    ;; instead of disabling we just select exactly what we want
-    (add-hook! (rust-mode-hook rust-ts-mode-hook)
-               (lambda ()
-                 (setq-local flycheck-checker 'lsp)))
-    (add-hook! (rust-mode-hook rust-ts-mode-hook) #'flycheck-mode))
-#+end_src
 ** =tree-sitter=
 #+begin_src emacs-lisp
   ;; TODO: remove all references to non-ts-mode modes if everything goes to plan
@@ -3086,6 +3075,11 @@ maps.
     (require 'lsp-modeline)
     (require 'lsp-headerline)
     (require 'lsp-diagnostics)
+    ;; lsp-mode turns flycheck on in every buffer it manages, with its own
+    ;; `lsp' checker selected. Don't add flycheck-mode to mode hooks too:
+    ;; early-init.el skips package autoloads, so flycheck-mode is undefined
+    ;; until lsp-mode loads flycheck, and the error stops the mode hooks
+    ;; before font-lock and the other global modes turn on.
     (setq lsp-diagnostics-provider :flycheck)
     (lsp-register-client
      (make-lsp-client
