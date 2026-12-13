@@ -4523,44 +4523,95 @@ keep this before-save-hook guard even with the init.el fix."
                                map)))
 
     ;; account limits come from the endpoint claude code's /usage reads, with
-    ;; the same oauth login. polled every 3 minutes while a claude shell is
-    ;; open, and after each claude turn (at most once a minute).
+    ;; the same oauth login. it answers a few requests, then refuses with 429
+    ;; for a while, so its readers share one saved answer in
+    ;; `my/claude-usage-file', which ~/.local/bin/plan-usage reads and writes
+    ;; too. an answer under 3 minutes old is used as it is; only an older one
+    ;; is asked for again. checked every 3 minutes while a claude shell is
+    ;; open, and after each claude turn (asking at most once a minute).
     (defvar my/claude-usage nil
       "Parsed response of Claude's account usage endpoint, or nil.")
     (defvar my/claude-usage--fetched 0
       "`float-time' of the last usage request.")
+    (defvar my/claude-usage-file
+      (expand-file-name "plan-usage/claude.json"
+                        (or (getenv "XDG_CACHE_HOME") "~/.cache"))
+      "The last good answer from Claude's usage endpoint, shared with plan-usage.")
+    (defvar my/claude-usage-max-age 180
+      "Seconds a saved usage answer is used before the endpoint is asked again.")
+    (defvar my/claude-usage--read nil
+      "Modification time of `my/claude-usage-file' when it was last loaded.")
     (defvar url-http-end-of-headers)
     (require 'iso8601)
 
     (defun my/claude-usage-refresh (&optional min-age)
-      "Fetch Claude account usage asynchronously.
-  Skip it if the last request was under MIN-AGE seconds ago."
-      (when (> (- (float-time) my/claude-usage--fetched) (or min-age 0))
-        (setq my/claude-usage--fetched (float-time))
-        (when-let* ((token (ignore-errors
-                             (map-nested-elt
-                              (json-read-file
-                               (expand-file-name ".credentials.json"
-                                                 (or (getenv "CLAUDE_CONFIG_DIR") "~/.claude")))
-                              '(claudeAiOauth accessToken)))))
-          (let ((url-request-extra-headers
-                 `(("Authorization" . ,(concat "Bearer " token))
-                   ("anthropic-beta" . "oauth-2025-04-20"))))
-            (url-retrieve "https://api.anthropic.com/api/oauth/usage"
-                          #'my/claude-usage--receive nil t t)))))
+      "Update Claude account usage, from the saved answer while it is fresh.
+  Load `my/claude-usage-file' if it is under `my/claude-usage-max-age'
+  seconds old.  Otherwise ask the endpoint asynchronously, unless the last
+  request was under MIN-AGE seconds ago."
+      (let ((saved (file-attribute-modification-time
+                    (file-attributes my/claude-usage-file))))
+        (if (and saved (< (float-time (time-since saved)) my/claude-usage-max-age))
+            (my/claude-usage--load saved)
+          (when (> (- (float-time) my/claude-usage--fetched) (or min-age 0))
+            (setq my/claude-usage--fetched (float-time))
+            (when-let* ((token (ignore-errors
+                                 (map-nested-elt
+                                  (json-read-file
+                                   (expand-file-name ".credentials.json"
+                                                     (or (getenv "CLAUDE_CONFIG_DIR") "~/.claude")))
+                                  '(claudeAiOauth accessToken)))))
+              (let ((url-request-extra-headers
+                     `(("Authorization" . ,(concat "Bearer " token))
+                       ("anthropic-beta" . "oauth-2025-04-20"))))
+                (url-retrieve "https://api.anthropic.com/api/oauth/usage"
+                              #'my/claude-usage--receive nil t t)))))))
+
+    (defun my/claude-usage--load (mtime)
+      "Load the saved usage answer, unless the copy from MTIME is loaded already."
+      (unless (equal mtime my/claude-usage--read)
+        (when-let* ((data (ignore-errors
+                            (with-temp-buffer
+                              (let ((coding-system-for-read 'utf-8))
+                                (insert-file-contents my/claude-usage-file))
+                              (json-parse-buffer :object-type 'alist :null-object nil)))))
+          (setq my/claude-usage data
+                my/claude-usage--read mtime)
+          (force-mode-line-update t))))
+
+    (defun my/claude-usage--save (body)
+      "Save the answer BODY to `my/claude-usage-file' for every reader.
+  It is written to a temporary file that is then renamed over the old one, so
+  a reader never sees half of it."
+      (let ((dir (file-name-directory my/claude-usage-file))
+            tmp)
+        (condition-case err
+            (progn
+              (make-directory dir t)
+              (setq tmp (make-temp-file (expand-file-name "claude.json." dir)))
+              (let ((coding-system-for-write 'utf-8-unix))
+                (write-region body nil tmp nil 'silent))
+              (rename-file tmp my/claude-usage-file t)
+              (setq my/claude-usage--read (file-attribute-modification-time
+                                           (file-attributes my/claude-usage-file))))
+          (error (when (and tmp (file-exists-p tmp))
+                   (delete-file tmp))
+                 (message "Could not save Claude usage: %s" (error-message-string err))))))
 
     (defun my/claude-usage--receive (status)
-      "Store the usage response in this buffer unless STATUS has an error."
+      "Store the usage response in this buffer unless STATUS has an error.
+  A good answer is saved to `my/claude-usage-file' as well."
       (unwind-protect
           (unless (plist-get status :error)
-            (when-let* ((data (ignore-errors
-                                (json-parse-string
-                                 (decode-coding-string
-                                  (buffer-substring-no-properties url-http-end-of-headers (point-max))
-                                  'utf-8)
-                                 :object-type 'alist :null-object nil))))
-              (setq my/claude-usage data)
-              (force-mode-line-update t)))
+            (let* ((body (decode-coding-string
+                          (buffer-substring-no-properties url-http-end-of-headers (point-max))
+                          'utf-8))
+                   (data (ignore-errors
+                           (json-parse-string body :object-type 'alist :null-object nil))))
+              (when data
+                (setq my/claude-usage data)
+                (my/claude-usage--save body)
+                (force-mode-line-update t))))
         (kill-buffer)))
 
     (defvar my/claude-usage-faces
