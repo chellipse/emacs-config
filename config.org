@@ -4295,6 +4295,41 @@ keep this before-save-hook guard even with the init.el fix."
     ;; control restored transcript display only.
     (setq agent-shell-session-restore-verbosity 'full)
 
+    ;; do not offer agents reading and writing files through Emacs. Emacs
+    ;; carries such a request out itself, for any path and outside whatever
+    ;; sandbox the agent runs in, and no agent set up here asks for one: each
+    ;; reads and writes files on its own. with this off, a file named with @
+    ;; in a prompt is sent as a link for the agent to read, not as its text.
+    (setq agent-shell-text-file-capabilities nil)
+
+    ;; agent-shell answers these requests whether or not it offered to, so
+    ;; refuse them while the option above is off.
+    (defun my/agent-shell--refuse-file-request (args make-response)
+      "Answer the file request in ARGS with an error built by MAKE-RESPONSE."
+      (acp-send-response
+       :client (map-elt (plist-get args :state) :client)
+       :response (funcall make-response
+                          :request-id (map-elt (plist-get args :acp-request) 'id)
+                          :error (acp-make-error
+                                  :code -32601
+                                  :message "File requests to Emacs are turned off"))))
+
+    (define-advice agent-shell--on-fs-read-text-file-request
+        (:around (fn &rest args) my/when-offered)
+      "Refuse the request unless `agent-shell-text-file-capabilities' is set."
+      (if agent-shell-text-file-capabilities
+          (apply fn args)
+        (my/agent-shell--refuse-file-request
+         args #'acp-make-fs-read-text-file-response)))
+
+    (define-advice agent-shell--on-fs-write-text-file-request
+        (:around (fn &rest args) my/when-offered)
+      "Refuse the request unless `agent-shell-text-file-capabilities' is set."
+      (if agent-shell-text-file-capabilities
+          (apply fn args)
+        (my/agent-shell--refuse-file-request
+         args #'acp-make-fs-write-text-file-response)))
+
     ;; After interrupting, the shell only becomes editable again when the turn
     ;; finalizes (`shell-maker-finish-output'), which agent-shell waits for the
     ;; agent's cancel-ack to trigger. If the bridge never sends it, the buffer
