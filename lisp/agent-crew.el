@@ -1197,11 +1197,17 @@ Returns `manager-only' if PROMPT matches pending manager prompt(s) exactly,
 
         ('error
          (let* ((msg (or (map-elt data :message) "unknown error"))
+                (partial (string-join
+                          (nreverse (agent-crew--agent-current-turn-chunks agent))
+                          ""))
                 (tools (nreverse (agent-crew--agent-current-turn-tools agent)))
                 (had-user (agent-crew--agent-current-turn-had-user-prompt agent)))
            (setf (agent-crew--agent-current-turn-chunks agent) nil
                  (agent-crew--agent-current-turn-tools agent) nil
                  (agent-crew--agent-current-turn-had-user-prompt agent) nil)
+           ;; Keep what the agent said before failing (e.g. a quota cutoff).
+           (unless (string-empty-p partial)
+             (agent-crew--append-entry agent 'worker nil 'message partial))
            (agent-crew--append-entry agent 'system nil 'error msg)
            (agent-crew--append-entry agent 'system nil 'turn-end "error")
            (agent-crew--notify-managers-of-stop
