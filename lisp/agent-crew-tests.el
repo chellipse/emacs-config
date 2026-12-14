@@ -915,6 +915,52 @@
              (should (string-match-p "Strong coder overall" (cdr rc)))))
        (delete-directory dir t)))))
 
+(ert-deftest agent-crew-test-m4-worktree-submodules ()
+  "Spawning a writer in a repo with submodules populates submodules in the worktree."
+  (agent-crew-test--with-harness
+   (let* ((tmp (make-temp-file "crew-m4-sub-" t))
+          (sub (expand-file-name "sub-origin" tmp))
+          (repo (expand-file-name "main-repo" tmp)))
+     (unwind-protect
+         (progn
+           (make-directory sub t)
+           (make-directory repo t)
+           ;; Create a local submodule origin repo.
+           (should (zerop (car (agent-crew--git sub "init" "-b" "main"))))
+           (should (zerop (car (agent-crew--git sub "config" "user.email" "test@example.com"))))
+           (should (zerop (car (agent-crew--git sub "config" "user.name" "Test"))))
+           (with-temp-file (expand-file-name "lib.txt" sub)
+             (insert "from-submodule\n"))
+           (should (zerop (car (agent-crew--git sub "add" "lib.txt"))))
+           (should (zerop (car (agent-crew--git sub "commit" "-m" "sub init"))))
+           ;; Create superproject and add the submodule.
+           (should (zerop (car (agent-crew--git repo "init" "-b" "main"))))
+           (should (zerop (car (agent-crew--git repo "config" "user.email" "test@example.com"))))
+           (should (zerop (car (agent-crew--git repo "config" "user.name" "Test"))))
+           (with-temp-file (expand-file-name "README.md" repo)
+             (insert "superproject\n"))
+           (should (zerop (car (agent-crew--git repo "add" "README.md"))))
+           (should (zerop (car (agent-crew--git repo "commit" "-m" "init"))))
+           (should (zerop (car (agent-crew--git repo "-c" "protocol.file.allow=always"
+                                                "submodule" "add" sub "vendor/sub"))))
+           (should (zerop (car (agent-crew--git repo "commit" "-m" "add submodule"))))
+           ;; Spawn a writer worker and verify the submodule file is populated in its worktree!
+           (let* ((mgr (agent-crew-start-manager :directory repo :budget 5.0))
+                  (mid (agent-crew--agent-id mgr))
+                  (r1 (agent-crew-test--call mid "spawn"
+                                             '((profile . "pi")
+                                               (task . "Inspect submodule")
+                                               (write . t))))
+                  (_ (should (car r1)))
+                  (wid (agent-crew-test--extract-worker-id (cdr r1)))
+                  (wt-path (agent-crew--agent-worktree-path (agent-crew--agent-by-id wid)))
+                  (sub-file (expand-file-name "vendor/sub/lib.txt" wt-path)))
+             (should (file-exists-p sub-file))
+             (with-temp-buffer
+               (insert-file-contents sub-file)
+               (should (equal (buffer-string) "from-submodule\n")))))
+       (delete-directory tmp t)))))
+
 (provide 'agent-crew-tests)
 
 ;;; agent-crew-tests.el ends here

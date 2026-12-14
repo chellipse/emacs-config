@@ -1315,9 +1315,29 @@ permission prompt reaches the user."
     (when (zerop code)
       (agent-crew--canonical-dir out))))
 
+(defun agent-crew--init-worktree-submodules (root wt-path)
+  "Populate already-cloned git submodules in WT-PATH using ROOT as reference."
+  (when (file-exists-p (expand-file-name ".gitmodules" wt-path))
+    (pcase-let ((`(,code . ,out)
+                 (agent-crew--git wt-path
+                                  "-c" "protocol.file.allow=always"
+                                  "submodule" "update" "--init" "--recursive"
+                                  "--reference" root)))
+      (unless (zerop code)
+        ;; Fall back without --reference (e.g. if a submodule wasn't cloned in ROOT).
+        (pcase-let ((`(,code2 . ,out2)
+                     (agent-crew--git wt-path
+                                      "-c" "protocol.file.allow=always"
+                                      "submodule" "update" "--init" "--recursive")))
+          (unless (zerop code2)
+            (error "Failed to initialize submodules in %s: %s (%s)"
+                   wt-path out2 out)))))))
+
 (defun agent-crew--create-worktree (dir worker-id)
   "Create a git worktree and branch for WORKER-ID from repo containing DIR.
-Returns (WORKTREE-PATH . BRANCH-NAME) or signals an error."
+Populates any submodules present in `.gitmodules' using the main repo as
+a local object reference.  Returns (WORKTREE-PATH . BRANCH-NAME) or
+signals an error."
   (let* ((root (or (agent-crew--git-root dir)
                    (error "Cannot create worktree: %s is not in a git repository" dir)))
          (worktrees-parent (expand-file-name ".agent-shell/worktrees" root))
@@ -1328,6 +1348,7 @@ Returns (WORKTREE-PATH . BRANCH-NAME) or signals an error."
                  (agent-crew--git root "worktree" "add" "-b" branch wt-path)))
       (unless (zerop code)
         (error "Failed to create git worktree at %s: %s" wt-path out))
+      (agent-crew--init-worktree-submodules root wt-path)
       (cons (agent-crew--canonical-dir wt-path) branch))))
 
 ;;; Agent Shell Integration
