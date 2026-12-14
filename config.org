@@ -5243,6 +5243,11 @@ KEEP defaults to 2000; a numeric prefix argument sets it, and a plain
     ;; sgn's default is 50.
     (setq sgn-history-page-size 200)
 
+    ;; No desktop notifications for new messages; the unread count stays in
+    ;; the mode line. Set this to t to get them back, including the ones
+    ;; for mentions in muted chats below.
+    (setq sgn-desktop-notifications nil)
+
     (defun my/sgn-linked-account ()
       "Return the number of signal-cli's only account, or nil.
   Reading signal-cli's own record keeps the number out of this config."
