@@ -1571,69 +1571,69 @@ prompts never collide with what the user is typing."
                (grant_budget . ((type . "boolean") (description . "Also grant `grant' on the worker's budget")))
                (grant_directory . ((type . "boolean") (description . "Also grant `grant' on the worker's directory")))))
            (required . ["profile" "model" "effort" "task"]))))
-   `((name . "grant")
-     (description . "Hand another agent a capability you hold with `grant', whole or narrower.")
-     (inputSchema
-      . ((type . "object")
-         (properties
-          . ((target . ((type . "string") (description . "Target agent ID")))
-             (cap_id . ((type . "string") (description . "Capability ID to grant from")))
-             (rights . ((type . "array") (items . ((type . "string")))))
-             (limit . ((type . "number")))
-             (directory . ((type . "string")))
-             (can_grant . ((type . "boolean")))))
-         (required . ["target" "cap_id"]))))
-   `((name . "revoke")
-     (description . "Withdraw a capability you granted (and anything handed on from it).")
-     (inputSchema
-      . ((type . "object")
-         (properties
-          . ((cap_id . ((type . "string") (description . "Capability ID to revoke")))))
-         (required . ["cap_id"]))))
-   `((name . "list")
-     (description . "Show your capabilities, remaining budget, and each worker's state, unread output, and spend.")
-     (inputSchema
-      . ((type . "object")
-         (properties . ,(make-hash-table :test 'equal)))))
-   `((name . "read")
-     (description . "Read a worker's buffer transcript (by default, only what is new since your last read).")
-     (inputSchema
-      . ((type . "object")
-         (properties
-          . ((worker . ((type . "string") (description . "Worker agent ID")))
-             (all . ((type . "boolean") (description . "Return full transcript instead of only new output")))))
-         (required . ["worker"]))))
-   `((name . "write")
-     (description . "Submit a prompt to a worker (queued if the worker is busy).")
-     (inputSchema
-      . ((type . "object")
-         (properties
-          . ((worker . ((type . "string") (description . "Worker agent ID")))
-             (prompt . ((type . "string") (description . "Prompt text to send")))))
-         (required . ["worker" "prompt"]))))
-   `((name . "interrupt")
-     (description . "Stop a worker's current turn.")
-     (inputSchema
-      . ((type . "object")
-         (properties
-          . ((worker . ((type . "string") (description . "Worker agent ID")))))
-         (required . ["worker"]))))
-   `((name . "close")
-     (description . "End a worker's session and withdraw its capabilities.")
-     (inputSchema
-      . ((type . "object")
-         (properties
-          . ((worker . ((type . "string") (description . "Worker agent ID")))))
-         (required . ["worker"]))))
-   `((name . "note_model")
-     (description . "Record or clear your model's opinion note on a target model (and optional effort sub-note). Everyone can read all notes in `list'; you can only write to your own model's slot.")
-     (inputSchema
-      . ((type . "object")
-         (properties
-          . ((target . ((type . "string") (description . "Target model ID (e.g. \"meta/muse-ember-1.1\", \"gpt-6.2-sol\")")))
-             (effort . ((type . "string") (description . "Optional effort level for a sub-note (e.g. \"low\", \"high\", \"max\"); omit for the general model note")))
-             (note . ((type . "string") (description . "Short note/label, or empty string \"\" to clear your note")))))
-         (required . ["target" "note"])))))))
+     `((name . "grant")
+       (description . "Hand another agent a capability you hold with `grant', whole or narrower.")
+       (inputSchema
+        . ((type . "object")
+           (properties
+            . ((target . ((type . "string") (description . "Target agent ID")))
+               (cap_id . ((type . "string") (description . "Capability ID to grant from")))
+               (rights . ((type . "array") (items . ((type . "string")))))
+               (limit . ((type . "number")))
+               (directory . ((type . "string")))
+               (can_grant . ((type . "boolean")))))
+           (required . ["target" "cap_id"]))))
+     `((name . "revoke")
+       (description . "Withdraw a capability you granted (and anything handed on from it).")
+       (inputSchema
+        . ((type . "object")
+           (properties
+            . ((cap_id . ((type . "string") (description . "Capability ID to revoke")))))
+           (required . ["cap_id"]))))
+     `((name . "list")
+       (description . "Show your capabilities, remaining budget, and each worker's state, unread output, and spend.")
+       (inputSchema
+        . ((type . "object")
+           (properties . ,(make-hash-table :test 'equal)))))
+     `((name . "read")
+       (description . "Read a worker's buffer transcript (by default, only what is new since your last read).")
+       (inputSchema
+        . ((type . "object")
+           (properties
+            . ((worker . ((type . "string") (description . "Worker agent ID")))
+               (all . ((type . "boolean") (description . "Return full transcript instead of only new output")))))
+           (required . ["worker"]))))
+     `((name . "write")
+       (description . "Submit a prompt to a worker (queued if the worker is busy).")
+       (inputSchema
+        . ((type . "object")
+           (properties
+            . ((worker . ((type . "string") (description . "Worker agent ID")))
+               (prompt . ((type . "string") (description . "Prompt text to send")))))
+           (required . ["worker" "prompt"]))))
+     `((name . "interrupt")
+       (description . "Stop a worker's current turn.")
+       (inputSchema
+        . ((type . "object")
+           (properties
+            . ((worker . ((type . "string") (description . "Worker agent ID")))))
+           (required . ["worker"]))))
+     `((name . "close")
+       (description . "End a worker's session and withdraw its capabilities.")
+       (inputSchema
+        . ((type . "object")
+           (properties
+            . ((worker . ((type . "string") (description . "Worker agent ID")))))
+           (required . ["worker"]))))
+     `((name . "note_model")
+       (description . "Record or clear your model's opinion note on a target model (and optional effort sub-note). Everyone can read all notes in `list'; you can only write to your own model's slot.")
+       (inputSchema
+        . ((type . "object")
+           (properties
+            . ((target . ((type . "string") (description . "Target model ID (e.g. \"meta/muse-ember-1.1\", \"gpt-6.2-sol\")")))
+               (effort . ((type . "string") (description . "Optional effort level for a sub-note (e.g. \"low\", \"high\", \"max\"); omit for the general model note")))
+               (note . ((type . "string") (description . "Short note/label, or empty string \"\" to clear your note")))))
+           (required . ["target" "note"])))))))
 
 (defun agent-crew--start-socket-server (agent)
   "Start a per-agent Unix domain socket MCP server for AGENT."

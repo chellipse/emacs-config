@@ -216,9 +216,14 @@ config.org they are about."
 ;; config's own.
 (message "Byte-compiling...")
 (let ((org (expand-file-name "config.org" user-emacs-directory))
-      (el (expand-file-name "config.el" user-emacs-directory)))
+      (el (expand-file-name "config.el" user-emacs-directory))
+      (lisp-dir (expand-file-name "lisp" user-emacs-directory)))
   (check-config-compile (expand-file-name "init.el" user-emacs-directory))
-  (check-config-compile el (check-config--blocks org el)))
+  (check-config-compile el (check-config--blocks org el))
+  (when (file-directory-p lisp-dir)
+    (let ((load-path (cons lisp-dir load-path)))
+      (dolist (file (sort (directory-files lisp-dir t "\\.el\\'") #'string<))
+        (check-config-compile file)))))
 
 (if (not check-config-problems)
     (progn

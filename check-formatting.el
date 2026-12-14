@@ -166,24 +166,63 @@ Returns t if formatted correctly, nil otherwise."
         (unless (check-formatting-check-block block)
           (setq check-formatting-failed t))))))
 
+(defun check-formatting-lisp-files ()
+  "Return tracked or unignored `.el' files under `lisp/'."
+  (let* ((default-directory user-emacs-directory)
+         (lisp-dir (expand-file-name "lisp" user-emacs-directory)))
+    (when (file-directory-p lisp-dir)
+      (let ((git-files
+             (with-temp-buffer
+               (when (zerop (process-file "git" nil t nil
+                                          "ls-files" "--cached" "--others"
+                                          "--exclude-standard" "--" "lisp/*.el"))
+                 (mapcar (lambda (rel) (expand-file-name rel user-emacs-directory))
+                         (split-string (buffer-string) "\n" t))))))
+        (or git-files (directory-files lisp-dir t "\\.el\\'"))))))
+
+(defun check-formatting-check-elisp-file (file)
+  "Check if standalone Emacs Lisp FILE is properly indented."
+  (let* ((content (with-temp-buffer
+                    (insert-file-contents file)
+                    (buffer-string)))
+         (formatter (alist-get 'emacs-lisp-mode apheleia-mode-alist))
+         (formatted (and formatter
+                         (check-formatting-sync-format content formatter 'emacs-lisp-mode))))
+    (if (or (not formatted) (string= content formatted))
+        (progn
+          (princ "\033[32m.\033[0m")
+          t)
+      (princ "\033[31m!\033[0m")
+      (push (cons (file-relative-name file user-emacs-directory) "emacs-lisp")
+            check-formatting-errors)
+      (setq check-formatting-failed t)
+      nil)))
+
 (defun check-formatting-main ()
   "Main entry point for checking formatting."
-  (let ((config-file (expand-file-name "config.org" user-emacs-directory)))
+  (let ((config-file (expand-file-name "config.org" user-emacs-directory))
+        (lisp-files (check-formatting-lisp-files)))
     (setq check-formatting-errors nil)
     (setq check-formatting-failed nil)
     (princ "\nChecking formatting in config.org:\n")
     (check-formatting-check-file config-file)
+    (when lisp-files
+      (princ "\n\nChecking formatting in lisp/*.el:\n")
+      (dolist (file lisp-files)
+        (check-formatting-check-elisp-file file)))
     (princ "\n\n")
     (if check-formatting-failed
         (progn
           (princ "\033[31mFormatting errors found:\033[0m\n")
           (dolist (error (reverse check-formatting-errors))
-            (princ (format "  Line %4d: %s\n" (car error) (cdr error))))
-          (princ (format "\n\033[31m❌ Formatting check FAILED - %d block%s need formatting\033[0m\n"
+            (if (numberp (car error))
+                (princ (format "  Line %4d: %s\n" (car error) (cdr error)))
+              (princ (format "  File %s: %s\n" (car error) (cdr error)))))
+          (princ (format "\n\033[31m❌ Formatting check FAILED - %d item%s need formatting\033[0m\n"
                          (length check-formatting-errors)
                          (if (= 1 (length check-formatting-errors)) "" "s")))
           (kill-emacs 1))
-      (princ "\033[32m✅ All code blocks are properly formatted\033[0m\n")
+      (princ "\033[32m✅ All code blocks and lisp files are properly formatted\033[0m\n")
       (kill-emacs 0))))
 
 ;; Run when loaded in batch mode
