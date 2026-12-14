@@ -198,7 +198,7 @@
                   (tools (append (map-nested-elt resp '(result tools)) nil))
                   (names (mapcar (lambda (tool) (map-elt tool 'name)) tools)))
              (should (equal (sort names #'string<)
-                            '("close" "grant" "interrupt" "list"
+                            '("close" "grant" "handoff" "interrupt" "list"
                               "note_model" "read" "revoke" "spawn" "write"))))
            ;; 4. tools/call spawn with a Lisp form string — must NEVER be eval'd!
            (send-req `((jsonrpc . "2.0") (id . 4) (method . "tools/call")
@@ -959,6 +959,152 @@
              (with-temp-buffer
                (insert-file-contents sub-file)
                (should (equal (buffer-string) "from-submodule\n")))))
+       (delete-directory tmp t)))))
+
+(defun agent-crew-test--make-repo (repo)
+  "Initialize a git repository at REPO with one commit."
+  (should (zerop (car (agent-crew--git repo "init" "-b" "main"))))
+  (should (zerop (car (agent-crew--git repo "config" "user.email" "test@example.com"))))
+  (should (zerop (car (agent-crew--git repo "config" "user.name" "Test"))))
+  (with-temp-file (expand-file-name "hello.txt" repo)
+    (insert "original\n"))
+  (should (zerop (car (agent-crew--git repo "add" "hello.txt"))))
+  (should (zerop (car (agent-crew--git repo "commit" "-m" "init")))))
+
+(ert-deftest agent-crew-test-m5-handoff-reuses-worktree-and-transcript ()
+  "`handoff' starts a new worker in the old worktree, pointed at its transcript."
+  (agent-crew-test--with-harness
+   (let* ((tmp (make-temp-file "crew-m5-" t))
+          (repo (expand-file-name "repo" tmp))
+          (agent-crew-handoff-dir (expand-file-name "handoffs" tmp)))
+     (unwind-protect
+         (progn
+           (make-directory repo)
+           (agent-crew-test--make-repo repo)
+           (let* ((mgr (agent-crew-start-manager :directory repo :budget 5.0))
+                  (mid (agent-crew--agent-id mgr))
+                  (r1 (agent-crew-test--call mid "spawn"
+                                             '((profile . "pi")
+                                               (task . "Refactor hello.txt")
+                                               (write . t))))
+                  (_ (should (car r1)))
+                  (old-id (agent-crew-test--extract-worker-id (cdr r1)))
+                  (old (agent-crew--agent-by-id old-id))
+                  (wt-path (agent-crew--agent-worktree-path old))
+                  (wt-branch (agent-crew--agent-worktree-branch old)))
+             (agent-crew-test--emit old-id 'agent-message-chunk
+                                    '((:text-chunk . "Halfway through the refactor")))
+             (agent-crew-test--emit old-id 'error
+                                    '((:message . "usage limit reached")))
+             ;; A failed start closes nothing and leaves no handoff files.
+             (let ((r (agent-crew-test--call mid "handoff"
+                                             `((worker . ,old-id)
+                                               (profile . "no-such-profile")
+                                               (model . "m")
+                                               (effort . "low")))))
+               (should-not (car r))
+               (should (agent-crew--agent-by-id old-id))
+               (should-not (directory-files agent-crew-handoff-dir nil "\\`[^.]")))
+             (let* ((r2 (agent-crew-test--call mid "handoff"
+                                               `((worker . ,old-id)
+                                                 (profile . "claude-code")
+                                                 (model . "claude-sonnet")
+                                                 (effort . "high")
+                                                 (prompt . "Finish the refactor"))))
+                    (_ (should (car r2)))
+                    (new-id (agent-crew-test--extract-worker-id (cdr r2)))
+                    (new (agent-crew--agent-by-id new-id))
+                    (_ (should (string-match "Transcript files: \\([^,\n]+\\)" (cdr r2))))
+                    (transcript (match-string 1 (cdr r2)))
+                    (submitted (plist-get (gethash (agent-crew--agent-buffer new)
+                                                   agent-crew-test--fake-states)
+                                          :submitted)))
+               ;; Same worktree, branch and write access; no new worktree.
+               (should (equal (agent-crew--agent-cwd new) wt-path))
+               (should (equal (agent-crew--agent-worktree-path new) wt-path))
+               (should (equal (agent-crew--agent-worktree-branch new) wt-branch))
+               (should (agent-crew-cap-check new-id 'directory wt-path 'write))
+               (should-not (file-exists-p
+                            (expand-file-name (format "crew-%s" new-id)
+                                              (expand-file-name ".agent-shell/worktrees"
+                                                                repo))))
+               ;; The transcript holds the old worker's work and is readable only.
+               (should (file-exists-p transcript))
+               (with-temp-buffer
+                 (insert-file-contents transcript)
+                 (should (string-search "Refactor hello.txt" (buffer-string)))
+                 (should (string-search "Halfway through the refactor" (buffer-string)))
+                 (should (string-search "usage limit reached" (buffer-string))))
+               (should (agent-crew-cap-check new-id 'directory transcript 'read))
+               (should-not (agent-crew-cap-check new-id 'directory transcript 'write))
+               ;; First prompt points at the transcript and carries the message.
+               (should (= (length submitted) 1))
+               (should (string-prefix-p (format "[From manager %s]" mid) (car submitted)))
+               (should (string-search transcript (car submitted)))
+               (should (string-search "Finish the refactor" (car submitted)))
+               ;; Old worker is closed; its worktree stays.
+               (should-not (agent-crew--agent-by-id old-id))
+               (should (file-directory-p wt-path))
+               (should (agent-crew-cap-check mid 'buffer new-id 'close)))))
+       (delete-directory tmp t)))))
+
+(ert-deftest agent-crew-test-m5-handoff-keep-source-and-refusals ()
+  "`handoff' can keep the old worker open and refuses unsafe closes."
+  (agent-crew-test--with-harness
+   (let* ((tmp (make-temp-file "crew-m5-" t))
+          (agent-crew-handoff-dir (expand-file-name "handoffs" tmp)))
+     (unwind-protect
+         (let* ((mgr (agent-crew-start-manager :directory tmp :budget 5.0))
+                (mid (agent-crew--agent-id mgr))
+                (r1 (agent-crew-test--call mid "spawn"
+                                           '((profile . "pi")
+                                             (task . "Look around"))))
+                (old-id (agent-crew-test--extract-worker-id (cdr r1))))
+           ;; A worker that still manages its own worker is not closed.
+           (let* ((sub (agent-crew-test--call mid "spawn"
+                                              '((profile . "pi") (task . "Sub task"))))
+                  (sub-id (agent-crew-test--extract-worker-id (cdr sub))))
+             (agent-crew-cap-create :holder old-id :object-type 'buffer
+                                    :object sub-id :rights '(read) :grantor 'user)
+             (let ((r (agent-crew-test--call mid "handoff"
+                                             `((worker . ,old-id)
+                                               (profile . "claude-code")
+                                               (model . "claude-sonnet")
+                                               (effort . "low")))))
+               (should-not (car r))
+               (should (string-match-p "still manages" (cdr r)))))
+           ;; A user prompt since the last read makes the view stale.
+           (agent-crew-test--emit old-id 'turn-complete '((:stop-reason . "end_turn")))
+           (agent-crew--on-agent-event
+            old-id '((:event . input-submitted) (:data . ((:prompt . "user says hi")))))
+           (let ((r (agent-crew-test--call mid "handoff"
+                                           `((worker . ,old-id)
+                                             (profile . "claude-code")
+                                             (model . "claude-sonnet")
+                                             (effort . "low")
+                                             (close_source . :false)))))
+             (should-not (car r))
+             (should (string-match-p "stale" (cdr r))))
+           (should (car (agent-crew-test--call mid "read" `((worker . ,old-id)))))
+           ;; close_source=false keeps the old worker; the message defaults.
+           (let* ((r (agent-crew-test--call mid "handoff"
+                                            `((worker . ,old-id)
+                                              (profile . "claude-code")
+                                              (model . "claude-sonnet")
+                                              (effort . "low")
+                                              (close_source . :false))))
+                  (_ (should (car r)))
+                  (new-id (agent-crew-test--extract-worker-id (cdr r)))
+                  (new (agent-crew--agent-by-id new-id))
+                  (submitted (plist-get (gethash (agent-crew--agent-buffer new)
+                                                 agent-crew-test--fake-states)
+                                        :submitted)))
+             (should (agent-crew--agent-by-id old-id))
+             (should (string-match-p "still open" (cdr r)))
+             (should (string-search "Continue the work." (car submitted)))
+             ;; The old worker had no write access, so neither does the new one.
+             (should-not (agent-crew-cap-check new-id 'directory tmp 'write))
+             (should (agent-crew-cap-check new-id 'directory tmp 'read))))
        (delete-directory tmp t)))))
 
 (provide 'agent-crew-tests)
