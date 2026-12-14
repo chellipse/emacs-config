@@ -4882,6 +4882,8 @@ keep this before-save-hook guard even with the init.el fix."
                        ('codex (my/codex-usage--string)))
                      (and (fboundp 'agent-crew-header-segment)
                           (agent-crew-header-segment))
+                     (and (fboundp 'agent-shell-rc-header-segment)
+                          (agent-shell-rc-header-segment))
                      (my/agent-shell--background-segment state)))
          " ")))
 
@@ -5032,6 +5034,10 @@ KEEP defaults to 2000; a numeric prefix argument sets it, and a plain
 ** =agent-crew=
 #+begin_src emacs-lisp
   (use-package agent-crew
+    :load-path "lisp"
+    :demand t)
+
+  (use-package agent-shell-rc
     :load-path "lisp"
     :demand t)
 #+end_src

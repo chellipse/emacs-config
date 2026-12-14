@@ -84,3 +84,12 @@ jobs:
       - name: Check that the config loads and compiles
         if: ${{ !cancelled() && steps.emacs.outcome == 'success' }}
         run: PATH="$PWD/ci-emacs/bin:$PATH" ./ci-check-config.sh
+
+      - name: Run agent-crew and agent-shell-rc tests
+        if: ${{ !cancelled() && steps.emacs.outcome == 'success' }}
+        run: |
+          command -v socat >/dev/null || (sudo apt-get update && sudo apt-get install -y socat)
+          WORK="$(mktemp -d)"
+          trap 'rm -rf "$WORK"' EXIT
+          env -i HOME="$WORK" PATH="$PWD/ci-emacs/bin:$PATH" TERM=dumb LANG=C.UTF-8 \
+            emacs --batch -L "$PWD/lisp" -l ert -l agent-crew-tests -l agent-shell-rc-tests -f ert-run-tests-batch-and-exit

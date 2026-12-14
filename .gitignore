@@ -16,6 +16,8 @@
 !lisp
 !lisp/agent-crew.el
 !lisp/agent-crew-tests.el
+!lisp/agent-shell-rc.el
+!lisp/agent-shell-rc-tests.el
 !ci-check-formatting.sh
 !check-formatting.el
 !ci-check-config.sh
