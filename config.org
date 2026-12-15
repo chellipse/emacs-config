@@ -1214,7 +1214,9 @@ Return non-nil if the text already ended with one (or is empty)."
 ** Frame Alpha
 #+begin_src emacs-lisp
   (setq frame-alpha-param (if (eq system-type 'darwin) 'alpha 'alpha-background))
-  (setq default-frame-alpha 80)
+  ;; macOS has no `alpha-background', so `alpha' fades the text along with
+  ;; the background; start opaque there.
+  (setq default-frame-alpha (if (eq system-type 'darwin) 100 80))
   (add-to-list 'default-frame-alist `(,frame-alpha-param . ,default-frame-alpha))
 
   ;; Child frames (lsp-ui doc, corfu, posframe) inherit `default-frame-alist'
