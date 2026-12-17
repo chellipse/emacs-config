@@ -4933,7 +4933,8 @@ keep this before-save-hook guard even with the init.el fix."
       "Return nil: the status segment is in the header line."
       nil)
 
-    ;; Desktop notification (via notify-send) when the agent needs you -- it
+    ;; Desktop notification (notify-send on Linux, terminal-notifier or
+    ;; osascript on macOS) when the agent needs you -- it
     ;; either finished its turn or is asking permission to run a tool. Same
     ;; idea as the claude-code.el notify hook. agent-shell exposes an event
     ;; bus; `agent-shell-mode-hook' is the documented-safe place to subscribe,
@@ -4950,13 +4951,44 @@ keep this before-save-hook guard even with the init.el fix."
       (when-let* ((win (get-buffer-window buffer t)))
         (eq (frame-focus-state (window-frame win)) t)))
 
+    (defun my/agent-shell--notifier-arg (string)
+      "Return STRING safe to pass as a terminal-notifier value.
+    terminal-notifier reads a value that starts with <, [, ( or - as
+    something other than text unless it is escaped with a backslash."
+      (if (string-match-p "\\`[<[(-]" string) (concat "\\" string) string))
+
+    (defun my/agent-shell--applescript-string (string)
+      "Return STRING as an AppleScript string literal."
+      (concat "\"" (replace-regexp-in-string "[\\\"]" "\\\\\\&" string) "\""))
+
     (defun my/agent-shell-notify (title body &optional urgency)
-      "Fire a desktop notification via notify-send when it's available."
-      (when (executable-find "notify-send")
-        (apply #'start-process "agent-shell-notify" nil "notify-send"
-               "-a" "Agent Shell"
-               (append (when urgency (list "-u" urgency))
-                       (list title body)))))
+      "Fire a desktop notification that the agent needs attention.
+    URGENCY is a notify-send urgency; \"critical\" also plays a sound on macOS.
+    Linux uses notify-send. macOS uses terminal-notifier when it is
+    installed, where clicking the notification brings Emacs forward, and
+    falls back to osascript, which cannot do that. With none of them
+    available this does nothing."
+      (cond
+       ((not (eq system-type 'darwin))
+        (when (executable-find "notify-send")
+          (apply #'start-process "agent-shell-notify" nil "notify-send"
+                 "-a" "Agent Shell"
+                 (append (when urgency (list "-u" urgency))
+                         (list title body)))))
+       ((executable-find "terminal-notifier")
+        (apply #'start-process "agent-shell-notify" nil "terminal-notifier"
+               "-title" "Agent Shell"
+               "-subtitle" (my/agent-shell--notifier-arg title)
+               "-message" (my/agent-shell--notifier-arg body)
+               "-activate" "org.gnu.Emacs"
+               (when (equal urgency "critical") (list "-sound" "default"))))
+       ((executable-find "osascript")
+        (start-process
+         "agent-shell-notify" nil "osascript" "-e"
+         (concat "display notification " (my/agent-shell--applescript-string body)
+                 " with title \"Agent Shell\" subtitle "
+                 (my/agent-shell--applescript-string title)
+                 (when (equal urgency "critical") " sound name \"default\""))))))
 
     (defun my/agent-shell-attention (event)
       "Notify when the agent in the current shell buffer needs input."
