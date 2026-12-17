@@ -28,6 +28,7 @@
 (declare-function agent-shell-antigravity-make-agent-config "agent-shell-antigravity")
 (declare-function agent-shell--prompt-input-start "agent-shell-prompt")
 (declare-function shell-maker-busy "shell-maker")
+(declare-function shell-maker-set-buffer-name "shell-maker")
 
 ;;; Customization
 
@@ -1937,6 +1938,44 @@ Returns (OK-P . TEXT)."
             (if branch (format ", branch: %s" branch) "")
             (agent-crew--format-budget-suffix caller-id))))
 
+(defun agent-crew--worker-buffer-name (name parent-id worker-id)
+  "Return buffer NAME rewritten to show WORKER-ID under PARENT-ID.
+NAME is an `agent-shell' buffer name like \"Coding Model @ project\".
+The agent/model prefix before the first \" @ \" is kept, and the project
+suffix after it is replaced by \"PARENT-ID > WORKER-ID\", e.g.
+
+  (agent-crew--worker-buffer-name \"Coding Model @ project\" \"manager-9\" \"worker-18\")
+    => \"Coding Model @ manager-9 > worker-18\"
+
+An Emacs \"<N>\" duplicate suffix belongs to the old project name and is
+subsumed by the rewrite; `shell-maker-set-buffer-name' appends a fresh
+one only if the new name itself collides.  A NAME without \" @ \" is one
+given by hand and is returned unchanged, matching how
+`my/agent-shell--sync-buffer-name' leaves such names alone."
+  (if (string-match "\\`\\(.*? @ \\).*\\'" name)
+      (concat (match-string 1 name) parent-id " > " worker-id)
+    name))
+
+(defun agent-crew--rename-worker-buffer (worker buffer)
+  "Rename the just-started WORKER's BUFFER to its crew position.
+The project suffix becomes \"<parent-id> > <worker-id>\", so every worker
+is named by its place in the crew rather than by its project — including
+Workers without a worktree, whose project name would otherwise collide
+with their manager's buffer.  Nested workers show their actual parent, and
+a handoff successor is named from its own parent and fresh worker ID,
+never the source worker's.  Managers have no parent and keep their names.
+The agent/model prefix is left to `my/agent-shell--sync-buffer-name',
+which rewrites only the text before \" @ \" and retains this suffix.
+Renaming through `shell-maker-set-buffer-name' keeps shell lookup by name
+working."
+  (when-let* ((parent-id (agent-crew--agent-parent-id worker))
+              ((buffer-live-p buffer)))
+    (let ((name (agent-crew--worker-buffer-name
+                 (buffer-name buffer) parent-id
+                 (agent-crew--agent-id worker))))
+      (unless (equal name (buffer-name buffer))
+        (shell-maker-set-buffer-name buffer name)))))
+
 (cl-defun agent-crew--spawn-worker (caller args &key reuse extra-read-dirs)
   "Start a worker for CALLER from `spawn' ARGS and return its agent record.
 REUSE is a plist (:cwd :worktree-path :worktree-branch) naming an existing
@@ -2065,6 +2104,8 @@ EXTRA-READ-DIRS are directories the worker may also read."
                           :agent-id worker-id
                           :profile profile
                           :session-strategy 'new)))
+        ;; Name the worker after its crew position, not its project.
+        (agent-crew--rename-worker-buffer worker buf)
         (setf (agent-crew--agent-buffer worker) buf)
         (puthash buf worker agent-crew--buffer-to-agent)
         (agent-crew--subscribe-agent worker))

@@ -1186,6 +1186,156 @@ models.json entries come first and win when the catalog repeats them."
              (should (agent-crew-cap-check new-id 'directory tmp 'read))))
        (delete-directory tmp t)))))
 
+;;; Worker Buffer Naming Tests
+
+(cl-defun agent-crew-test--shell-style-start (&key config cwd agent-id
+                                                   _profile _session-strategy)
+  "Start a fake agent buffer for AGENT-ID, named like `agent-shell' does.
+The buffer is called \"<agent> Agent @ <project of cwd>\", with Emacs'
+\"<N>\" appended on collision, so crew buffer renaming is observable."
+  (let ((buf (agent-crew-test--fake-start
+              :config config :cwd cwd :agent-id agent-id)))
+    (with-current-buffer buf
+      (rename-buffer
+       (format "%s Agent @ %s"
+               (or (cdr (assq (map-elt config :identifier)
+                              '((pi . "Test"))))
+                   "Agent")
+               (file-name-nondirectory (directory-file-name cwd)))
+       t))
+    buf))
+
+(ert-deftest agent-crew-test-worker-buffer-name-transformation ()
+  "`agent-crew--worker-buffer-name' keeps the prefix and swaps the suffix."
+  ;; The desired shape: "<agent> <model> @ <parent> > <worker>".
+  (should (equal (agent-crew--worker-buffer-name
+                  "Coding Model @ project" "manager-9" "worker-18")
+                 "Coding Model @ manager-9 > worker-18"))
+  ;; The pre-sync `agent-shell' name is transformed the same way.
+  (should (equal (agent-crew--worker-buffer-name
+                  "Test Agent @ project" "manager-9" "worker-18")
+                 "Test Agent @ manager-9 > worker-18"))
+  ;; A nested worker chains from its actual parent.
+  (should (equal (agent-crew--worker-buffer-name
+                  "Coding Model @ project" "worker-18" "worker-4")
+                 "Coding Model @ worker-18 > worker-4"))
+  ;; An Emacs duplicate suffix belongs to the old project name and is
+  ;; subsumed by the rewrite: the new name is canonical.
+  (should (equal (agent-crew--worker-buffer-name
+                  "Test Agent @ project<2>" "manager-9" "worker-18")
+                 "Test Agent @ manager-9 > worker-18"))
+  ;; A name without " @ " is one given by hand and is left alone,
+  ;; as `my/agent-shell--sync-buffer-name' does.
+  (should (equal (agent-crew--worker-buffer-name
+                  "Hand named buffer" "manager-9" "worker-18")
+                 "Hand named buffer"))
+  (should (equal (agent-crew--worker-buffer-name
+                  "Hand named<2>" "manager-9" "worker-18")
+                 "Hand named<2>")))
+
+(ert-deftest agent-crew-test-worker-buffers-named-by-crew-position ()
+  "Workers are named \"<parent> > <worker>\"; managers keep their project name."
+  (agent-crew-test--with-harness
+   (let ((agent-crew-start-agent-function
+          #'agent-crew-test--shell-style-start))
+     (let* ((dir (make-temp-file "crew-naming-" t))
+            ;; A repo so the second worker can get its own worktree.
+            (_ (agent-crew-test--make-repo dir))
+            (mgr (agent-crew-start-manager :directory dir :budget 5.0
+                                           :profile "pi"))
+            (mid (agent-crew--agent-id mgr))
+            (r1 (agent-crew-test--call mid "spawn"
+                                       '((profile . "pi")
+                                         (task . "Look around")
+                                         (grant_directory . t))))
+            (_ (should (car r1)))
+            (wid (agent-crew-test--extract-worker-id (cdr r1)))
+            (worker (agent-crew--agent-by-id wid))
+            (r2 (agent-crew-test--call mid "spawn"
+                                       '((profile . "pi")
+                                         (task . "Write things")
+                                         (write . t))))
+            (_ (should (car r2)))
+            (wt-id (agent-crew-test--extract-worker-id (cdr r2))))
+       (unwind-protect
+           (progn
+             ;; The manager's buffer keeps its project name.
+             (should (equal (buffer-name (agent-crew--agent-buffer mgr))
+                            (format "Test Agent @ %s"
+                                    (file-name-nondirectory
+                                     (directory-file-name dir)))))
+             ;; The first worker has no worktree, so its shell buffer
+             ;; initially collides with the manager's ("...@ <project><2>");
+             ;; the rewrite replaces the whole project suffix, duplicate
+             ;; suffix included, with its crew position.
+             (should (equal (agent-crew--agent-parent-id worker) mid))
+             (should (equal (buffer-name (agent-crew--agent-buffer worker))
+                            (format "Test Agent @ %s > %s" mid wid)))
+             ;; A worker in its own worktree is named by crew position too,
+             ;; replacing the worktree's project name.
+             (should (equal (buffer-name
+                             (agent-crew--agent-buffer
+                              (agent-crew--agent-by-id wt-id)))
+                            (format "Test Agent @ %s > %s" mid wt-id)))
+             ;; A nested worker names its actual parent, the worker.
+             (agent-crew-cap-create :holder wid :object-type 'profile
+                                    :object "pi" :rights '(spawn)
+                                    :limit 2 :can-grant t :grantor 'user)
+             (let* ((r3 (agent-crew-test--call wid "spawn"
+                                               '((profile . "pi")
+                                                 (task . "Subtask"))))
+                    (_ (should (car r3)))
+                    (sid (agent-crew-test--extract-worker-id (cdr r3)))
+                    (sub (agent-crew--agent-by-id sid)))
+               (should (equal (agent-crew--agent-parent-id sub) wid))
+               ;; The sub-worker's shell buffer initially collides with the
+               ;; manager's too; the rewrite names it under its actual
+               ;; parent, the worker.
+               (should (equal (buffer-name (agent-crew--agent-buffer sub))
+                              (format "Test Agent @ %s > %s" wid sid)))))
+         (delete-directory dir t))))))
+
+(ert-deftest agent-crew-test-handoff-successor-named-by-actual-ids ()
+  "A handoff successor's buffer shows its real parent and fresh worker ID."
+  (agent-crew-test--with-harness
+   (let ((agent-crew-start-agent-function
+          #'agent-crew-test--shell-style-start))
+     (let* ((tmp (make-temp-file "crew-naming-handoff-" t))
+            (agent-crew-handoff-dir (expand-file-name "handoffs" tmp)))
+       (unwind-protect
+           (let* ((mgr (agent-crew-start-manager :directory tmp :budget 5.0
+                                                 :profile "pi"))
+                  (mid (agent-crew--agent-id mgr))
+                  (r1 (agent-crew-test--call mid "spawn"
+                                             '((profile . "pi")
+                                               (task . "Begin"))))
+                  (_ (should (car r1)))
+                  (old-id (agent-crew-test--extract-worker-id (cdr r1)))
+                  (old-cwd (agent-crew--agent-cwd
+                            (agent-crew--agent-by-id old-id)))
+                  (r2 (agent-crew-test--call mid "handoff"
+                                             `((worker . ,old-id)
+                                               (profile . "pi")
+                                               (model . "test-model")
+                                               (effort . "low"))))
+                  (_ (should (car r2)))
+                  (new-id (agent-crew-test--extract-worker-id (cdr r2)))
+                  (new (agent-crew--agent-by-id new-id)))
+             (should-not (equal old-id new-id))
+             (should (equal (agent-crew--agent-parent-id new) mid))
+             ;; The successor runs in the same directory (no worktree to
+             ;; reuse), but is named for its own place in the crew.
+             (should (equal (agent-crew--agent-cwd new) old-cwd))
+             (should (equal (buffer-name (agent-crew--agent-buffer new))
+                            (format "Test Agent @ %s > %s" mid new-id)))
+             ;; Nothing from the stale source naming leaks into it.
+             (should-not (string-search old-id
+                                        (buffer-name
+                                         (agent-crew--agent-buffer new))))
+             ;; The source worker was closed by the handoff.
+             (should-not (agent-crew--agent-by-id old-id)))
+         (delete-directory tmp t))))))
+
 (provide 'agent-crew-tests)
 
 ;;; agent-crew-tests.el ends here
