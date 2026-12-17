@@ -158,7 +158,7 @@
           (evil-marker nil)
           (proc (make-process
                  :name "test-socat-client"
-                 :command (list agent-crew-socat-program
+                 :command (list (agent-crew--socat-program)
                                 "STDIO"
                                 (format "UNIX-CONNECT:%s" spath))
                  :connection-type 'pipe
@@ -213,6 +213,37 @@
              (should (string-match-p "Spawned pi-" (map-elt content 'text)))))
        (when (process-live-p proc) (delete-process proc))
        (delete-directory dir t)))))
+
+(ert-deftest agent-crew-test-mcp-environment-bridge ()
+  "Bridged clients carry per-session MCP servers without dropping existing env."
+  (let* ((config (list (cons :mcp-servers
+                             (list (agent-crew--mcp-server-entry "/tmp/crew-test.sock")))))
+         (client (list (cons :environment-variables '("EXISTING=1"))))
+         (bridged (agent-crew--pi-client-with-mcp-environment client config))
+         (environment (alist-get :environment-variables bridged))
+         (prefix "AGENT_CREW_MCP_SERVERS="))
+    (should (equal (length environment) 2))
+    (should (equal (cadr environment) "EXISTING=1"))
+    (should (string-prefix-p prefix (car environment)))
+    (let* ((encoded (substring (car environment) (length prefix)))
+           (servers (json-parse-string encoded :array-type 'list :object-type 'alist))
+           (server (car servers)))
+      (should (equal (length servers) 1))
+      (should (equal (map-elt server 'name) "agent-crew"))
+      (should (equal (map-elt server 'command) (agent-crew--socat-program)))
+      (should (equal (map-elt server 'args)
+                     (list "STDIO" "UNIX-CONNECT:/tmp/crew-test.sock"))))
+    (let* ((lazy-client (list (cons :environment-variables (lambda () '("LATE=1")))))
+           (lazy-bridged (agent-crew--pi-client-with-mcp-environment lazy-client config))
+           (lazy-environment (alist-get :environment-variables lazy-bridged)))
+      (should (functionp lazy-environment))
+      (should (equal (cdr (funcall lazy-environment)) '("LATE=1"))))))
+
+(ert-deftest agent-crew-test-socat-resolution-fails-loudly ()
+  "An unresolved relay never degrades to a bare command for another PATH."
+  (let ((agent-crew-socat-program "agent-crew-definitely-no-such-socat")
+        (exec-path '("/agent-crew-no-executables-here")))
+    (should-error (agent-crew--socat-program))))
 
 (ert-deftest agent-crew-test-m1-spawn-write-idle-busy-and-read-labelled ()
   "Manager spawns worker, writes while idle and busy, and reads new output by author."

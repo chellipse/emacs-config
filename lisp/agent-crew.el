@@ -110,7 +110,9 @@ Each entry is (NAME . ALIST) where ALIST has:
   :group 'agent-crew)
 
 (defcustom agent-crew-socat-program "socat"
-  "Executable used to relay MCP stdio to Emacs's per-agent Unix socket."
+  "Executable used to relay MCP stdio to Emacs's per-agent Unix socket.
+A bare name is resolved through `exec-path' for each server because the
+MCP client's PATH can differ from Emacs's `exec-path'."
   :type 'string
   :group 'agent-crew)
 
@@ -1381,10 +1383,40 @@ signals an error."
   (require 'agent-shell-anthropic)
   (agent-shell-anthropic-make-claude-code-config))
 
+(defun agent-crew--pi-mcp-environment (config)
+  "Return environment entries carrying CONFIG's MCP servers to the client.
+The session adapter accepts `mcpServers' but never configures them in its
+child agent process.  The agent-crew-mcp extension reads this variable
+and registers the servers with direct exposure instead."
+  (when-let* ((servers (alist-get :mcp-servers config))
+              ((not (null servers))))
+    (list (concat "AGENT_CREW_MCP_SERVERS="
+                  (json-encode (if (vectorp servers) servers (vconcat servers)))))))
+
+(defun agent-crew--pi-client-with-mcp-environment (client config)
+  "Add CONFIG's MCP bridge environment to CLIENT.
+Preserve an existing static or function-valued environment."
+  (when-let* ((bridge (agent-crew--pi-mcp-environment config)))
+    (let ((existing (alist-get :environment-variables client)))
+      (setf (alist-get :environment-variables client)
+            (if (functionp existing)
+                (lambda () (append bridge (funcall existing)))
+              (append bridge existing)))))
+  client)
+
 (defun agent-crew--make-pi-config ()
-  "Return a fresh Pi `agent-shell' config."
+  "Return a fresh `agent-shell' config with the MCP bridge."
   (require 'agent-shell-pi)
-  (agent-shell-pi-make-agent-config))
+  (let* ((config (agent-shell-pi-make-agent-config))
+         (make-client (alist-get :client-maker config)))
+    ;; CONFIG gains its per-agent socket after this function returns.  The
+    ;; closure therefore reads CONFIG each time agent-shell makes a client,
+    ;; including its later asynchronous initialization call.
+    (setf (alist-get :client-maker config)
+          (lambda (buffer)
+            (agent-crew--pi-client-with-mcp-environment
+             (funcall make-client buffer) config)))
+    config))
 
 (defun agent-crew--make-codex-config ()
   "Return a fresh Codex `agent-shell' config."
@@ -1423,10 +1455,18 @@ harnesses use `:default-model-id'.  EFFORT is applied via
                      (list (cons "thought_level" effort))))))))))
   config)
 
+(defun agent-crew--socat-program ()
+  "Resolve the configured socat executable or signal an actionable error.
+Never return an unresolved bare name: the MCP client's PATH can differ
+from Emacs's `exec-path', producing a later, less visible spawn failure."
+  (or (executable-find agent-crew-socat-program)
+      (error "agent-crew: socat executable `%s' not found in `exec-path'; install socat or set `agent-crew-socat-program' to an absolute executable path"
+             agent-crew-socat-program)))
+
 (defun agent-crew--mcp-server-entry (socket-path)
   "Return an `agent-shell-mcp-servers' stdio entry relaying to SOCKET-PATH."
   `((name . "agent-crew")
-    (command . ,agent-crew-socat-program)
+    (command . ,(agent-crew--socat-program))
     (args . ("STDIO" ,(format "UNIX-CONNECT:%s" socket-path)))
     (env . ())))
 
