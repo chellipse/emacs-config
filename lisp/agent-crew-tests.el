@@ -618,6 +618,54 @@
            (should (< (abs (- (agent-crew--agent-spent-usd worker) 0.35)) 1e-6)))
        (delete-directory tmp t)))))
 
+(ert-deftest agent-crew-test-m3-pi-model-discovery ()
+  "Pi models are discovered from models.json and models-store.json alike.
+models.json entries come first and win when the catalog repeats them."
+  (let* ((tmp (make-temp-file "crew-m3-disc-" t))
+         (agent-crew-pi-sessions-dir (expand-file-name "sessions" tmp))
+         (mfile (expand-file-name "models.json" tmp))
+         (cfile (expand-file-name "models-store.json" tmp))
+         result)
+    (unwind-protect
+        (progn
+          (make-directory agent-crew-pi-sessions-dir t)
+          ;; Hand-authored custom providers, nested under "providers".
+          (with-temp-file mfile
+            (insert "{\"providers\":{"
+                    "\"meta\":{\"models\":[{\"id\":\"muse-ember-1.1\","
+                    "\"cost\":{\"input\":0.5,\"output\":2.0,"
+                    "\"cacheRead\":0.05,\"cacheWrite\":0.0}}]},"
+                    "\"ollama\":{\"baseUrl\":\"http://localhost:11434/v1\","
+                    "\"models\":[{\"id\":\"qwen2.5-coder:7b\"}]}}"
+                    "}\n"))
+          ;; Catalog cache: providers at the top level, baseUrl per model.
+          (with-temp-file cfile
+            (insert "{\"together\":{\"models\":[{\"id\":\"moonshotai/Kimi-K3\","
+                    "\"baseUrl\":\"https://api.together.ai/v1\","
+                    "\"cost\":{\"input\":3.0,\"output\":15.0,"
+                    "\"cacheRead\":0.3,\"cacheWrite\":0}}]},"
+                    "\"meta\":{\"models\":[{\"id\":\"muse-ember-1.1\","
+                    "\"cost\":{\"input\":9.9,\"output\":9.9,"
+                    "\"cacheRead\":9.9,\"cacheWrite\":9.9}}]}}"
+                    "\n"))
+          (setq result (agent-crew--discover-pi-models))
+          ;; models.json entries first, then the catalog; the meta model
+          ;; shared by both files appears once, priced from models.json.
+          (should (equal (mapcar #'car result)
+                         '("meta/muse-ember-1.1" "ollama/qwen2.5-coder:7b"
+                           "together/moonshotai/Kimi-K3")))
+          (should (equal (cdr (assoc "meta/muse-ember-1.1" result))
+                         '((:input . 0.5) (:output . 2.0)
+                           (:cached-read . 0.05) (:cached-write . 0.0))))
+          (should (equal (cdr (assoc "together/moonshotai/Kimi-K3" result))
+                         '((:input . 3.0) (:output . 15.0)
+                           (:cached-read . 0.3) (:cached-write . 0))))
+          ;; A local endpoint without a cost block prices at zero.
+          (should (equal (cdr (assoc "ollama/qwen2.5-coder:7b" result))
+                         '((:input . 0.0) (:output . 0.0)
+                           (:cached-read . 0.0) (:cached-write . 0.0)))))
+      (delete-directory tmp t))))
+
 (ert-deftest agent-crew-test-m3-permission-responder ()
   "Permission responder auto-approves within directory capability and rejects outside."
   (agent-crew-test--with-harness

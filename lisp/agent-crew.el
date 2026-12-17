@@ -757,7 +757,7 @@ When ALL is non-nil, return the entire transcript."
   (let ((spec (assoc-default profile agent-crew-profiles)))
     (or (and model (assoc-default model (map-elt spec :models)))
         (and model (equal profile "pi")
-             (assoc-default model (agent-crew--discover-pi-custom-models)))
+             (assoc-default model (agent-crew--discover-pi-models)))
         (map-elt spec :pricing))))
 
 (defun agent-crew--compute-token-cost (profile usage &optional model)
@@ -1516,41 +1516,66 @@ prompts never collide with what the user is typing."
               (or (map-elt pricing :cached-write) 0))
     "pricing unknown"))
 
-(defun agent-crew--discover-pi-custom-models ()
-  "Return alist of (PROVIDER/ID . PRICING) from Pi's models.json, if readable."
-  (let ((file (expand-file-name "models.json"
-                                (file-name-directory
-                                 (directory-file-name agent-crew-pi-sessions-dir))))
-        result)
-    (when (file-readable-p file)
-      (condition-case nil
-          (with-temp-buffer
-            (insert-file-contents file)
-            (let* ((data (json-parse-string (buffer-string) :object-type 'alist))
-                   (providers (map-elt data 'providers)))
-              (dolist (p providers)
-                (let* ((pname (symbol-name (car p)))
-                       (pobj (cdr p))
-                       (base-url (or (map-elt pobj 'baseUrl) ""))
-                       (local-p (string-match-p "127\\.0\\.0\\.1\\|localhost" base-url))
-                       (models (map-elt pobj 'models)))
-                  (when (vectorp models)
-                    (seq-doseq (m models)
-                      (when-let* ((mid (map-elt m 'id)))
-                        (let* ((cost (map-elt m 'cost))
-                               (pricing
-                                (cond
-                                 ((and cost (listp cost))
-                                  `((:input . ,(or (map-elt cost 'input) 0.0))
-                                    (:output . ,(or (map-elt cost 'output) 0.0))
-                                    (:cached-read . ,(or (map-elt cost 'cacheRead) 0.0))
-                                    (:cached-write . ,(or (map-elt cost 'cacheWrite) 0.0))))
-                                 (local-p
-                                  '((:input . 0.0) (:output . 0.0)
-                                    (:cached-read . 0.0) (:cached-write . 0.0))))))
-                          (push (cons (format "%s/%s" pname mid) pricing)
-                                result)))))))))
-        (error nil)))
+(defun agent-crew--pi-provider-model-entries (pname pobj)
+  "Return the list of (PROVIDER/ID . PRICING) entries for provider PNAME.
+POBJ is the provider's JSON object, parsed as an alist. A model's
+PRICING comes from its `cost' object; a model on a local endpoint
+(127.0.0.1 or localhost in its or the provider's baseUrl) without one
+prices at zero, and any other model without one gets nil pricing.
+Models.json carries baseUrl on the provider, the catalog cache on each
+model, so both are checked."
+  (let* ((provider-url (or (map-elt pobj 'baseUrl) ""))
+         (models (map-elt pobj 'models))
+         entries)
+    (when (vectorp models)
+      (seq-doseq (m models)
+        (when-let* ((mid (map-elt m 'id)))
+          (let* ((base-url (or (map-elt m 'baseUrl) provider-url))
+                 (local-p (and (stringp base-url)
+                               (string-match-p "127\\.0\\.0\\.1\\|localhost" base-url)))
+                 (cost (map-elt m 'cost))
+                 (pricing
+                  (cond
+                   ((and cost (listp cost))
+                    `((:input . ,(or (map-elt cost 'input) 0.0))
+                      (:output . ,(or (map-elt cost 'output) 0.0))
+                      (:cached-read . ,(or (map-elt cost 'cacheRead) 0.0))
+                      (:cached-write . ,(or (map-elt cost 'cacheWrite) 0.0))))
+                   (local-p
+                    '((:input . 0.0) (:output . 0.0)
+                      (:cached-read . 0.0) (:cached-write . 0.0))))))
+            (push (cons (format "%s/%s" pname mid) pricing) entries)))))
+    (nreverse entries)))
+
+(defun agent-crew--discover-pi-models ()
+  "Return alist of (PROVIDER/ID . PRICING) for Pi models, or nil.
+Reads the two model sources Pi keeps beside
+`agent-crew-pi-sessions-dir': models.json, the hand-authored file of
+custom providers, and models-store.json, Pi's cached catalog of
+built-in providers (the together models, for example, once logged in).
+Either may be missing. models.json entries come first and win when
+models-store.json repeats their provider and model."
+  (let* ((dir (file-name-directory
+               (directory-file-name agent-crew-pi-sessions-dir)))
+         (seen (make-hash-table :test #'equal))
+         result)
+    (dolist (name '("models.json" "models-store.json"))
+      (let ((file (expand-file-name name dir)))
+        (when (file-readable-p file)
+          (condition-case nil
+              (with-temp-buffer
+                (insert-file-contents file)
+                (let* ((data (json-parse-string (buffer-string) :object-type 'alist))
+                       ;; models.json nests the providers under `providers';
+                       ;; models-store.json maps them at the top level.
+                       (providers (or (map-elt data 'providers) data)))
+                  (dolist (p providers)
+                    (dolist (entry (agent-crew--pi-provider-model-entries
+                                    (symbol-name (car p)) (cdr p)))
+                      (unless (gethash (car entry) seen)
+                        (puthash (car entry) t seen)
+                        (push entry result))))))
+            (error nil)))))
     (nreverse result)))
 
 (defun agent-crew--format-profile-pricing (profile)
@@ -1560,7 +1585,7 @@ prompts never collide with what the user is typing."
          (pricing (and spec (map-elt spec :pricing)))
          (models (append (and spec (map-elt spec :models))
                          (when (equal profile "pi")
-                           (agent-crew--discover-pi-custom-models)))))
+                           (agent-crew--discover-pi-models)))))
     (concat
      (format "%s%s (default: %s)"
              profile
