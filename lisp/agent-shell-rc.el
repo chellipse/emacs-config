@@ -39,6 +39,15 @@
 (declare-function sgn-send-text "sgn-actions")
 (declare-function sgn-db-get-chats "sgn-db")
 (declare-function sgn-ensure-running "sgn")
+(declare-function sgn-chat-address "sgn-actions")
+(declare-function sgn-db-now "sgn-db")
+(declare-function sgn-db-set-reaction "sgn-db")
+(declare-function sgn-rpc-send-reaction "sgn-rpc")
+(declare-function sgn-store-changed "sgn-store")
+(declare-function sgn-store-self "sgn-store")
+(declare-function sgn-store-self-p "sgn-store")
+
+(defvar sgn-account)
 
 ;;; Customization
 
@@ -58,6 +67,13 @@ chat once and remembers it for the session."
   :type 'integer
   :group 'agent-shell-rc)
 
+(defcustom agent-shell-rc-ack-emoji "👁️"
+  "Reaction added to your Signal message once it reaches an agent.
+It marks prompts submitted or queued and commands carried out.  When
+nil, no reaction is sent."
+  :type '(choice (const :tag "No reaction" nil) string)
+  :group 'agent-shell-rc)
+
 ;;; Hooks (overridable for tests)
 
 (defvar agent-shell-rc-send-function #'agent-shell-rc--real-send
@@ -71,6 +87,9 @@ chat once and remembers it for the session."
 
 (defvar agent-shell-rc-interrupt-function #'agent-shell-rc--real-interrupt
   "Function called with BUFFER to interrupt its current turn.")
+
+(defvar agent-shell-rc-react-function #'agent-shell-rc--real-react
+  "Function called with (CHAT-ID AUTHOR TIMESTAMP EMOJI) to react to a message.")
 
 ;;; State
 
@@ -104,6 +123,25 @@ chat once and remembers it for the session."
   "Send TEXT to Signal CHAT-ID (optionally quoting REPLY-TO) via `sgn'."
   (require 'sgn-actions)
   (sgn-send-text chat-id text reply-to))
+
+(defun agent-shell-rc--real-react (chat-id author timestamp emoji)
+  "React with EMOJI to the message AUTHOR sent to CHAT-ID at TIMESTAMP.
+Records the reaction in `sgn' at once, as `sgn-react' does, and takes it
+back if Signal refuses it."
+  (require 'sgn-actions)
+  (let ((self (sgn-store-self)))
+    (sgn-db-set-reaction chat-id author timestamp self emoji (sgn-db-now))
+    (sgn-store-changed chat-id)
+    (sgn-rpc-send-reaction
+     (sgn-chat-address chat-id) emoji
+     (if (sgn-store-self-p author) sgn-account author)
+     timestamp nil nil
+     (lambda (error-obj)
+       (unless (alist-get 'abandoned error-obj)
+         (sgn-db-set-reaction chat-id author timestamp self nil (sgn-db-now))
+         (sgn-store-changed chat-id)
+         (message "agent-shell-rc: reaction not sent: %s"
+                  (alist-get 'message error-obj)))))))
 
 (defun agent-shell-rc--real-status (buffer)
   "Return `agent-shell-status' for BUFFER."
@@ -325,7 +363,9 @@ Returns (BUFFER . REMAINING-TEXT), or (nil . ERROR-MESSAGE)."
         (< (- (float-time) ts) 300.0))))
 
 (defun agent-shell-rc--handle-message (body quote)
-  "Handle one Signal message BODY (with optional QUOTE plist)."
+  "Handle one Signal message BODY (with optional QUOTE plist).
+Return `delivered' if it reached an agent: a prompt was submitted or
+queued, or a command was carried out on a buffer."
   (let ((trimmed (string-trim (or body ""))))
     (unless (or (string-empty-p trimmed)
                 (agent-shell-rc--own-message-p trimmed))
@@ -345,7 +385,8 @@ Returns (BUFFER . REMAINING-TEXT), or (nil . ERROR-MESSAGE)."
                 (funcall agent-shell-rc-interrupt-function buf)
                 (agent-shell-rc--send
                  (format "[rc] Interrupted %s (%s)."
-                         (plist-get entry :id) (buffer-name buf))))
+                         (plist-get entry :id) (buffer-name buf)))
+                'delivered)
             (agent-shell-rc--send (cdr res)))))
        ;; /budget [@target] <amount> (for agent-crew managers)
        ((string-match "\\`/budget[ \t]+\\(?:\\(@[^ \t]+\\)[ \t]+\\)?\\([0-9]+\\(?:\\.[0-9]+\\)?\\)\\'" trimmed)
@@ -359,7 +400,8 @@ Returns (BUFFER . REMAINING-TEXT), or (nil . ERROR-MESSAGE)."
                       (ignore agent-crew-confirm-function)
                       (agent-crew-set-budget crew-id amt)
                       (agent-shell-rc--send
-                       (format "[rc] Budget for %s set to $%.2f." crew-id (float amt))))
+                       (format "[rc] Budget for %s set to $%.2f." crew-id (float amt)))
+                      'delivered)
                   (agent-shell-rc--send "[rc] Target buffer is not an agent-crew manager.")))
             (agent-shell-rc--send (cdr res)))))
        ;; /limit [@target] <n> (for agent-crew managers)
@@ -374,7 +416,8 @@ Returns (BUFFER . REMAINING-TEXT), or (nil . ERROR-MESSAGE)."
                       (ignore agent-crew-confirm-function)
                       (agent-crew-set-worker-limit crew-id lim)
                       (agent-shell-rc--send
-                       (format "[rc] Worker limit for %s set to %d." crew-id lim)))
+                       (format "[rc] Worker limit for %s set to %d." crew-id lim))
+                      'delivered)
                   (agent-shell-rc--send "[rc] Target buffer is not an agent-crew manager.")))
             (agent-shell-rc--send (cdr res)))))
        ;; Regular prompt
@@ -391,19 +434,29 @@ Returns (BUFFER . REMAINING-TEXT), or (nil . ERROR-MESSAGE)."
                     (when (eq outcome 'queued)
                       (agent-shell-rc--send
                        (format "[rc] Queued for %s (%s)."
-                               (plist-get entry :id) (buffer-name buf)))))))
+                               (plist-get entry :id) (buffer-name buf))))
+                    'delivered)))
             (agent-shell-rc--send (cdr res)))))))))
 
 (defun agent-shell-rc--on-sgn-events (events &rest _args)
-  "Advice for `sgn-store-apply' routing messages in `agent-shell-rc-signal-chat-id'."
+  "Route the messages among EVENTS sent to `agent-shell-rc-signal-chat-id'.
+Runs as `:after' advice on `sgn-store-apply'.  A message that reaches
+an agent gets `agent-shell-rc-ack-emoji' as a reaction."
   (when (and agent-shell-rc-signal-chat-id
              (> (hash-table-count agent-shell-rc--buffers) 0))
     (dolist (ev events)
       (when (and (eq (plist-get ev :kind) 'message)
                  (equal (plist-get ev :chat-id) agent-shell-rc-signal-chat-id))
         (condition-case err
-            (agent-shell-rc--handle-message
-             (plist-get ev :body) (plist-get ev :quote))
+            (when (and (eq (agent-shell-rc--handle-message
+                            (plist-get ev :body) (plist-get ev :quote))
+                           'delivered)
+                       agent-shell-rc-ack-emoji
+                       (plist-get ev :sender)
+                       (plist-get ev :timestamp))
+              (funcall agent-shell-rc-react-function
+                       (plist-get ev :chat-id) (plist-get ev :sender)
+                       (plist-get ev :timestamp) agent-shell-rc-ack-emoji))
           (error
            (message "agent-shell-rc error: %s" (error-message-string err))))))))
 
